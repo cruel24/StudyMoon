@@ -1,0 +1,4 @@
+# 可选：TrOCR 手写识别（/handwriting）。模型权重由 download_models.py --only trocr 下载。
+torch>=2.2.0
+transformers>=4.40.0
+huggingface_hub>=0.23.0

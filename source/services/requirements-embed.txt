@@ -1,0 +1,2 @@
+# 可选：BGE 语义向量（/embed 的 sentence-transformers 后端；安装后自动替换哈希回退）
+sentence-transformers>=2.7.0

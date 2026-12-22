@@ -1,0 +1,2 @@
+# 可选：公式图片识别（/formula 的 pix2tex 后端）。不安装时 /formula 仍可按文本规则回退。
+pix2tex>=0.1.2

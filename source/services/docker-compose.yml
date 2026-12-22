@@ -1,0 +1,21 @@
+services:
+  studymoon-engines:
+    build: .
+    container_name: studymoon-engines
+    ports:
+      - "127.0.0.1:8767:8767"
+    environment:
+      SM_PORT: "8767"
+      SM_MODELS_DIR: "/models"
+      SM_DEVICE: "cpu"        # 有 NVIDIA GPU 时可改为 cuda 并取消下方 devices 注释
+      SM_EMBED_BACKEND: "auto"
+    volumes:
+      - ./models:/models
+    restart: unless-stopped
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: 1
+    #           capabilities: [gpu]

@@ -1,0 +1,4 @@
+-r requirements.txt
+-r requirements-embed.txt
+-r requirements-handwriting.txt
+-r requirements-formula.txt

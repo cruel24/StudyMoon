@@ -1,0 +1,23 @@
+# ---- 构建产物 / 依赖 ----
+node_modules/
+dist/
+_deps/
+source/host/web_bundle.zip
+source/host/services_bundle.zip
+source/host/build.rsp
+
+# ---- Python ----
+.venv/
+__pycache__/
+*.py[cod]
+source/services/models/*
+!source/services/models/.gitkeep
+
+# ---- 本地数据 / 日志 / 编辑器 ----
+*.log
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.user
+*.suo
