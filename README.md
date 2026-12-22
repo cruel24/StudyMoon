@@ -29,7 +29,6 @@ StudyMoon 是一个面向 Windows 的**本地优先**学习工作台：把笔记
 
 - 系统要求：Windows 10 1809+ / Windows 11，64 位；Microsoft Edge WebView2 Runtime（Windows 11 与多数新版 Windows 10 已自带）
 - 在 [Releases · v11.3.1](https://github.com/cruel24/StudyMoon/releases/tag/v11.3.1) 下载 `StudyMoon_V11.3.1_win-x64.zip`，完整解压后双击 `StudyMoon.exe`（不要只单独复制 exe）
-- Release 附件里也单独提供了 `StudyMoon.exe`（可直接下载），但它**不能单独运行**，需要与完整包中的 DLL 和 `x64\` 目录同级；只想直接使用请下载完整 zip
 - 数据默认保存在 `%LOCALAPPDATA%\StudyMoonV9`，升级不覆盖笔记、错题、画板、草稿与 AI 配置
 
 ## 从源码构建
