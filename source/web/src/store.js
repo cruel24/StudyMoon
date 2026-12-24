@@ -6,24 +6,29 @@ import {
   guessSubject, guessTags, guessChapter, richFromText, titleFromText, docToMarkdown, localStructure, SUBJECTS, foldBlock, normalizeDoc,
   upgradeDocMath, getSubjectProfile, subjectAudit, cleanQuestionText, isQuestionPlaceholderText, isPlaceholderText, sanitizePromptText, pickSubjectForText
 } from './lib/doc.js'
-import { dueList, schedule, isDue, reminderMessage } from './lib/fsrs.js'
+import { dueList, schedule } from './lib/fsrs.js'
 import { buildReviewQueue, reviewStats, reviewedTodayCount, reviewStreak, isLeech } from './lib/review.js'
 import { localAiText } from './lib/localAi.js'
 import { localStamp } from './lib/time.js'
 import {
   AI_STUDY_TASK, buildStudyMessages, parseStudyJson, normalizeStudyResult, composeStudyDoc, allAiMistakes,
-  resolveAiTabs
+  resolveAiTabs, splitLongText, splitQuestionBlocks, mergeStudyResults, checkStudyConsistency, mergeCaptureItems
 } from './lib/aiStudy.js'
 import { rankNotes, tokenizeQuery, scoreNote, buildSnippet } from './lib/search.js'
 import {
   APP_VERSION, STUDY_STAGES, LEGACY_SUBJECTS, presetForStage, colorForSubject, canonicalSubjectName, pickSubjectFromList, normalizeContentType, detectContentType
 } from './lib/stages.js'
-import { parseDocument, blockFullText, estimateTokens, reclassifyBlockKind } from './lib/docParser.js'
+import { parseDocument, blockFullText, estimateTokens, reclassifyBlockKind, segmentBlocks, attachFiguresToBlocks, attachOptionRegionsToBlocks, ocrPayloadToPdfLines, ocrPayloadToFigures, ocrPayloadToOptionGroups, ocrPayloadToFormulaBlocks, stripFigureCaptionLines, stripLooseOptionTail, normalizeAngstromText, polishPiecewiseBlockText, polishMathStemText, polishMathOptionFractions, refreshQuestionTitle } from './lib/docParser.js'
 import { renderPdfRegion, bytesToBase64 } from './lib/pdfCache.js'
 import { parseChoiceAnswerKeys, choiceKeysFor, isChoiceBlock } from './lib/choiceAnswer.js'
 import { loadMemory, saveMemory } from './lib/memory.js'
 import { buildFolderTree, clampFolderParent, buildFolderPersistOrder, folderDescendantIdsOf } from './lib/folders.js'
 import { remapDocProgress } from './lib/documentProgress.js'
+import {
+  parseAiIntent, collectArchiveItems, collectArchiveSuggestions, groupArchiveItems, buildArchiveNoteMarkdown,
+  buildArchiveReplyMarkdown, computeStudyStats, buildStudyStatsMarkdown, collectReviewPlan,
+  buildReviewPlanNoteMarkdown, buildReviewPlanReplyMarkdown, findNotesForQuery, matchTopic, scopeLabelOf, splitTopics
+} from './lib/aiActions.js'
 
 // 递归查找 studyCard：兼容 V11.0.2 的选项卡组合（cardGroup）嵌套结构
 function findCardDeep(list, kind) {
@@ -91,7 +96,7 @@ export const state = reactive({
   docImport: { active: false, fileName: '', loaded: 0, total: 0, index: 0, count: 0, error: '' },
   docTask: { active: false, docId: '', kind: '', title: '', current: 0, total: 0, detail: '', error: '' },
   docParsePaused: false, docParseCancelled: false,
-  settings: { shortcuts: { capture: 'Alt+Q', selection: 'Alt+Shift+S' }, dailyReviewLimit: 20, animations: true, theme: 'dark', tagGroups: [], studyDetect: { enabled: true, wps: true, pdf: true, studymoon: true, aiChat: true, webStudy: true, chatgpt: true, customRules: [], idleObserve: 60, idleRemind: 180, idlePause: 300, entertainmentPause: true, petHints: true, behavior: { visionInput: false, phoneRemindSec: 45, awayPauseSec: 10, distractPauseSec: 60 } } },
+  settings: { shortcuts: { capture: 'Alt+Q', selection: 'Alt+Shift+S' }, dailyReviewLimit: 20, animations: true, theme: 'dark', tagGroups: [], pet: { version: 4, skin: 'original', bubbleOn: false, form: 'whale', roam: true, whaleMode: 'wander', sysMonitor: true, passThrough: false, autoStart: false, weatherCity: '哈尔滨', scale: 1.0, opacity: 1.0, alwaysOnTop: true, animations: true, x: null, y: null, lines: { enabled: true, mode: 'shuffle', custom: { click: [], feed: [], idle: [], focus: [], sleep: [], wake: [], sit: [] } }, scripts: { enabled: true, theater: true }, pack: '', autoHide: true, powerSave: 'auto' }, studyDetect: { enabled: true, wps: true, pdf: true, studymoon: true, aiChat: true, webStudy: true, chatgpt: true, customRules: [], idleObserve: 60, idleRemind: 180, idlePause: 300, entertainmentPause: true, petHints: true, behavior: { visionInput: false, phoneRemindSec: 45, awayPauseSec: 10, distractPauseSec: 60 } } },
   ai: { mode: 'offline', modeTitle: '离线（本地整理）', modes: [], providers: {}, taskModels: {}, editProvider: null },
   paths: {}, study: {}, migration: null, demo: false,
   currentId: null,
@@ -111,11 +116,22 @@ export const state = reactive({
   docRevision: 0,
   mathUpgraded: 0,
   studyRemind: null,
+  // 题图候选映射（noteId -> 候选 rel）与模型反馈汇总，初始即声明，避免首次运行时挂键
+  pictureCandidates: {},
+  modelFeedback: null,
   reviewLog: loadReviewLog(),
   toasts: [],
   dialog: { open: false, kind: 'confirm', title: '', message: '', detail: '', confirmText: '确定', cancelText: '取消', danger: false, value: '', placeholder: '', inputLabel: '', maxlength: 120 },
   shortcutsStatus: { captureOk: true, selectionOk: true, message: '' },
-  titleDraft: ''
+  titleDraft: '',
+  // 单条笔记结构回填（noteBackfill）：预览 / 确认 / 校验结果
+  backfill: { open: false, busy: false, noteId: '', proposed: null, issues: [], warnings: [], validFields: [], missingFields: [], summary: '', completeness: 0, error: '', empty: false },
+  // 导入失败条目级报告（importFiles 携带 error 的条目）
+  importReport: { open: false, title: '', items: [] },
+  // 桌宠运行态（宿主权威，前端只读回显）与皮肤包清单
+  petRuntime: null,
+  petPacks: [],
+  petLedger: null
 })
 
 // V11.0.9 位置记忆：记录上次所在页面、筛选条件与上次打开的资料，重启 / 刷新后自动回到原位置
@@ -521,7 +537,12 @@ export async function bootstrap() {
     state.documents = (dres && Array.isArray(dres.docs)) ? dres.docs : []
     sanitizeLoadedDocs(state.documents)
   } catch (e) { state.documents = [] }
+  await reconcilePictures()
   restoreWorkspaceMemory()
+  if (state.activeDocId) {
+    const restoredDoc = findDoc(state.activeDocId)
+    if (restoredDoc) scheduleLayoutBackfill(restoredDoc)
+  }
   if (!hostBound) { hostBound = true; onHostEvent(handleHostEvent) }
   if (!studyPoll) studyPoll = setInterval(refreshStudyStats, 5000)
   if (state.aiArchive.pending.length && !state.aiArchive.nextRunAt) state.aiArchive.nextRunAt = Date.now() + 15000
@@ -536,15 +557,52 @@ async function refreshStudyStats() {
   } catch (e) {}
 }
 
+import { recoverPictures } from './lib/restorePictures.js'
+function findQuestionNode(node) {
+  if (!node) return null
+  if (node.attrs && node.attrs.kind === 'question' && Array.isArray(node.attrs.images)) return node
+  for (const child of node.content || []) { const found = findQuestionNode(child); if (found) return found }
+  return null
+}
+function questionImageRel(n) {
+  const q = findQuestionNode(n && n.doc)
+  if (!q || !Array.isArray(q.attrs.images) || q.attrs.images.length !== 1) return ''
+  const img = q.attrs.images[0]
+  return img && typeof img === 'object' ? (img.rel || '') : ''
+}
+async function reconcilePictures() {
+  if (!isHost || !state.notes.some(n=>n.sourceDocId)) return
+  try {
+    const list = await call('captureHistory')
+    const before = new Map(state.notes.map(n => [n.id, questionImageRel(n)]))
+    const {restored,candidates} = recoverPictures(state.notes,state.documents,list?.items || [])
+    state.pictureCandidates = candidates
+    if (restored) {
+      // 回填命中的笔记逐个落盘：当前笔记走 markDirty 既有草稿/版本链（不覆盖正在编辑的草稿），
+      // 非当前笔记静默持久化；否则重载后题图 rel 回退到破损占位。
+      const restoredNotes = state.notes.filter(n => !n.deletedAt && (before.get(n.id) || '') !== questionImageRel(n) && questionImageRel(n))
+      for (const n of restoredNotes) {
+        if (n.id === state.currentId) markDirty()
+        else await persistNoteSilently(n)
+      }
+      if (!saveTimer) state.docRevision++
+    }
+  } catch (err) { console.warn('未能读取本机题图',err) }
+}
 function applyBootstrap(data) {
   state.notes = data.notes || []
   state.folders = data.folders || []
   state.mistakes = data.mistakes || []
   state.inbox = data.inbox || []
   state.settings = { shortcuts: { capture: 'Alt+Q', selection: 'Alt+Shift+S' }, dailyReviewLimit: 20, animations: true, theme: 'dark', ...(data.settings || {}) }
+  // 旧存档可能缺失 shortcuts 字段，补齐默认对象，避免模板解引用抛 TypeError
+  state.settings.shortcuts = { capture: 'Alt+Q', selection: 'Alt+Shift+S', ...(state.settings.shortcuts || {}) }
   state.settings.studyDetect = { enabled: true, wps: true, pdf: true, studymoon: true, aiChat: true, webStudy: true, chatgpt: true, customRules: [], idleObserve: 60, idleRemind: 180, idlePause: 300, entertainmentPause: true, petHints: true, ...((data.settings && data.settings.studyDetect) || {}) }
   if (!Array.isArray(state.settings.studyDetect.customRules)) state.settings.studyDetect.customRules = []
   state.settings.studyDetect.behavior = { visionInput: false, phoneRemindSec: 45, awayPauseSec: 10, distractPauseSec: 60, ...((state.settings.studyDetect && state.settings.studyDetect.behavior) || {}) }
+  state.settings.pet = normalizePet((data.settings && data.settings.pet) || {})
+  state.petRuntime = null
+  state.petPacks = Array.isArray(state.petPacks) ? state.petPacks : []
   state.settings.aiArchive = { ...ARCHIVE_DEFAULTS, ...((data.settings && data.settings.aiArchive) || {}) }
   state.settings.tagGroups = Array.isArray(data.settings && data.settings.tagGroups) ? data.settings.tagGroups.filter(g => g && g.id) : []
   state.settings.onboarding = { done: false, version: '', ...((data.settings && data.settings.onboarding) || {}) }
@@ -565,6 +623,7 @@ function applyBootstrap(data) {
   state.shortcutsStatus = data.shortcutsStatus || state.shortcutsStatus
   if (data.settings && data.settings.theme) state.ui.theme = data.settings.theme
   if (state.settings.reducedMotion != null) state.ui.reducedMotion = !!state.settings.reducedMotion
+  else if (state.settings.animations === false) state.ui.reducedMotion = true
   applyTheme()
   const saved = localStorage.getItem(CUR_KEY)
   const first = state.notes.find(n => !n.deletedAt)
@@ -595,7 +654,11 @@ function applyBootstrap(data) {
 
 function handleHostEvent(evt) {
   const { event, payload } = evt
-  if (event === 'capture') consumeCapture(payload)
+  if (event === 'capture' && payload) {
+    if (payload.id && !state.inbox.some(i => i.id === payload.id)) state.inbox.unshift(payload)
+    if (payload.action === 'inbox') { toast('截图已保存到收集箱', 'success'); return }
+    consumeCapture(payload).catch(() => toast('未能转为笔记，原件已保存在收集箱', 'error'))
+  }
   else if (event === 'aiArchiveTick') checkAiArchive()
   else if (event === 'openCanvas') openNewCanvas()
   else if (event === 'openReview') { state.nav.view = 'review'; maybeStartReview() }
@@ -650,6 +713,20 @@ function handleHostEvent(evt) {
       toast(p.promptKind === 'away' ? '检测到可能离开座位，计时已暂停' : '检测到持续看手机，计时已暂停', 'info')
     }
   }
+  // 桌宠偏好回推：petSettings 归一化浅合并；petState 写运行态；petPacks 刷新清单。
+  else if (event === 'petSettings') {
+    const p = payload || {}
+    if (p.pet == null) return
+    state.settings.pet = normalizePet({ ...(state.settings.pet || {}), ...(p.pet || {}) })
+  }
+  else if (event === 'petState') {
+    const p = payload || {}
+    state.petRuntime = { ...(state.petRuntime || {}), ...p }
+  }
+  else if (event === 'petPacks') {
+    const p = payload || {}
+    state.petPacks = Array.isArray(p.packs) ? p.packs : []
+  }
 }
 
 export async function reloadAll() {
@@ -657,6 +734,7 @@ export async function reloadAll() {
     const data = await call('bootstrap', {}, 60000)
     const cid = state.currentId
     applyBootstrap(data)
+    await reconcilePictures()
     if (cid && state.notes.some(n => n.id === cid)) setCurrentNoteLocal(cid)
   } catch (e) { console.error(e) }
 }
@@ -671,12 +749,22 @@ export function setView(view) {
   }
   if (view === 'notes') { state.nav.subject = ''; state.nav.folderId = ''; state.nav.tag = ''; state.nav.tagGroup = '' }
 }
+// 左侧学科 / 文件夹 / 标签筛选后，让主编辑区同步跳到筛选结果（而不是停留在被筛掉的旧笔记）
+function syncCurrentToFilteredList() {
+  const list = filteredNotes.value
+  if (!list.length) {
+    if (state.currentId) setCurrentNoteLocal(null)
+    return
+  }
+  if (!list.some(n => n.id === state.currentId)) setCurrentNoteLocal(list[0].id)
+}
 export function filterSubject(subject) {
   flushSave()
   state.nav.recent = false
   state.nav.subject = state.nav.subject === subject ? '' : subject
   state.nav.folderId = ''; state.nav.tag = ''; state.nav.tagGroup = ''
   if (!['notes', 'favorites', 'trash'].includes(state.nav.view)) state.nav.view = 'notes'
+  syncCurrentToFilteredList()
 }
 export function filterFolder(id) {
   flushSave()
@@ -684,6 +772,7 @@ export function filterFolder(id) {
   state.nav.folderId = state.nav.folderId === id ? '' : id
   state.nav.subject = ''; state.nav.tag = ''; state.nav.tagGroup = ''
   if (!['notes', 'favorites', 'trash'].includes(state.nav.view)) state.nav.view = 'notes'
+  syncCurrentToFilteredList()
 }
 export function filterTag(tag) {
   flushSave()
@@ -691,6 +780,7 @@ export function filterTag(tag) {
   state.nav.tag = state.nav.tag === tag ? '' : tag
   state.nav.subject = ''; state.nav.folderId = ''; state.nav.tagGroup = ''
   if (!['notes', 'favorites', 'trash'].includes(state.nav.view)) state.nav.view = 'notes'
+  syncCurrentToFilteredList()
 }
 export function filterTagGroup(groupId) {
   flushSave()
@@ -698,8 +788,13 @@ export function filterTagGroup(groupId) {
   state.nav.tagGroup = state.nav.tagGroup === groupId ? '' : groupId
   state.nav.tag = ''; state.nav.subject = ''; state.nav.folderId = ''
   if (!['notes', 'favorites', 'trash'].includes(state.nav.view)) state.nav.view = 'notes'
+  syncCurrentToFilteredList()
 }
-export function clearFilters() { state.nav.subject = ''; state.nav.folderId = ''; state.nav.tag = ''; state.nav.tagGroup = ''; state.nav.search = '' }
+export function clearFilters() {
+  flushSave()
+  state.nav.subject = ''; state.nav.folderId = ''; state.nav.tag = ''; state.nav.tagGroup = ''; state.nav.search = ''
+  syncCurrentToFilteredList()
+}
 
 export async function selectNote(id) {
   if (id === state.currentId) {
@@ -1404,9 +1499,25 @@ async function readAssetDataUrl(rel) {
     return res && res.ok && res.dataUrl ? String(res.dataUrl) : ''
   } catch (e) { return '' }
 }
+// 收集原题卡片上的全部截图（最多 4 张），供视觉模型连同文字一起识别
+function questionImageList(note) {
+  const q = questionCardOf(note)
+  const imgs = (q && q.attrs && Array.isArray(q.attrs.images)) ? q.attrs.images : []
+  return imgs.filter(im => im && im.rel).slice(0, 4)
+}
+async function readVisionImages(note) {
+  const out = []
+  for (const im of questionImageList(note)) {
+    const dataUrl = await readAssetDataUrl(im.rel)
+    if (dataUrl) out.push({ rel: im.rel, dataUrl, caption: im.caption || '' })
+  }
+  return out
+}
 async function ocrAssetWithFallback(rel) {
   if (!rel) return { text: '', used: '', info: '' }
-  const attempts = [{ rel }, { rel, forceExternal: true, forceFormula: true, forceEnhance: true }]
+  // V11.5：公式 / LaTeX 识别由宿主全局策略统一负责，前端不再逐次强传 forceExternal/forceFormula；
+  // 仅在首选结果不理想时以 forceEnhance 作为额外加成重试一次，全局开关关闭时宿主不会跑公式链路。
+  const attempts = [{ rel }, { rel, forceEnhance: true }]
   let lastInfo = ''
   for (const a of attempts) {
     try {
@@ -1579,10 +1690,8 @@ async function runAiEnrichment(note, opts = {}) {
   // 后台定时归档只整理尚未 AI 整理过的新增笔记，避免旧的/已归档笔记被反复整理消耗 token
   if (opts.archive && !opts.force && live.aiArchivedAt) return { ok: true, skipped: true }
   let questionText = noteQuestionText(live, opts.questionText || '')
-  let visionImage = ''
-  const visionRel = firstQuestionImage(live)
-  if (!questionText.trim() && visionRel) {
-    // V10.9.1：OCR 文本丢失时先自动重新 OCR（普通 → 增强/外部），恢复成功则继续走文本整理
+  // OCR 文字丢空/仅占位语时，先自动重新 OCR（普通 → 增强/外部）恢复题干
+  if (!questionText.trim()) {
     const recovered = await recoverQuestionFromNote(live)
     if (recovered) {
       questionText = recovered
@@ -1590,76 +1699,122 @@ async function runAiEnrichment(note, opts = {}) {
       else await persistNoteSilently(live)
     }
   }
-  if (!questionText.trim() && visionRel && hasVisionModel()) {
-    // 已配置支持图片的视觉模型：直接把题目截图作为多模态输入，不再被 OCR 文本缺失卡住
-    visionImage = await readAssetDataUrl(visionRel)
-  }
-  if (!questionText.trim() && !visionImage) {
-    const errMsg = visionRel
+  // 只要原题卡片有截图且配置了视觉模型，即使 OCR 文字存在也读取原图（最多 4 张），文字+图片一并送视觉模型
+  const visionImages = hasVisionModel() ? await readVisionImages(live) : []
+  if (!questionText.trim() && !visionImages.length) {
+    const hasRel = !!firstQuestionImage(live)
+    const errMsg = hasRel
       ? 'OCR 未识别到题目文字（已保留截图）。请点原题卡片上的「重新 OCR」或补全题干；也可在「设置 → AI 模型 → 任务模型分配 → 截图识题」配置支持图片的视觉模型，自动看图整理。'
       : '没有可供 AI 整理的文字内容'
     if (!opts.silent && opts.action === 'mistake') openMistakeModal(null, { ...prefillMistakeFromNote(live), question: '' })
     if (!opts.silent) toast(errMsg, 'info')
-    return { ok: false, error: visionRel ? 'ocr-empty' : 'empty' }
+    return { ok: false, error: hasRel ? 'ocr-empty' : 'empty' }
   }
   state.aiEnrich = {
     active: true, noteId: live.id, title: live.title || '',
-    detail: visionImage ? 'AI 正在识别题目截图并按当前选项卡整理…'
+    detail: visionImages.length ? 'AI 正在识别题目截图并按当前选项卡整理…'
       : (opts.archive ? `AI 定时归档：正在按当前选项卡整理《${live.title || '未命名'}》…`
       : (opts.action === 'mistake' ? 'AI 正在识别题目并整理错题…' : 'AI 正在按当前笔记的选项卡、标题与功能要求整理…')),
     error: ''
   }
-  try {
-    // V11.0.1：按用户当前笔记里实际存在的选项卡（重命名 / 删除 / 新增自定义功能）约束 AI
+  // 单次整理：构造消息 → 调用 → 解析 → 归一化 → 一致性校验；不通过带 consistencyRetry 重试一次
+  const enrichOne = async (sourceText, images, chunkNote) => {
     const contentHint = (live.manualFields && live.manualFields.contentType) ? live.contentType
       : ((opts.contentType === 'knowledge' || opts.contentType === 'question') ? opts.contentType : '')
     const aiTabs = resolveAiTabs(live.doc, { contentType: contentHint || live.contentType || 'question', tabsCustomized: !!live.tabsCustomized })
     const choiceOptions = isChoiceBlock({ options: opts.choiceOptions }) ? opts.choiceOptions : null
-    const messages = buildStudyMessages(questionText, {
-      title: live.title, subject: live.subject, action: opts.action, image: visionImage || undefined,
-      contentType: contentHint,
-      choiceOptions: choiceOptions || undefined,
-      tabs: aiTabs,
-      subjects: subjectList.value.map(s => s.name),
+    const baseOpts = {
+      title: live.title, subject: live.subject, action: opts.action,
+      contentType: contentHint, choiceOptions: choiceOptions || undefined,
+      tabs: aiTabs, subjects: subjectList.value.map(s => s.name),
       folders: state.folders.filter(f => f && f.name).map(f => folderPathLabel(f)).filter(Boolean),
-      tagGroups: tagGroupList.value.map(g => ({ name: g.name, tags: g.tags.map(t => t.name) }))
-    })
-    let res = null
-    try { res = await call('aiTaskAsync', { task: AI_STUDY_TASK, messages, mode: state.ai && state.ai.mode, modelKey: visionImage ? 'vision' : 'organize' }, 180000) }
-    catch (e) { res = { ok: false, error: e && e.message ? e.message : String(e) } }
-    if (!res || !res.ok || res.manual || !res.text) {
-      const why = (res && res.error) || (res && res.manual ? '当前为复制桥接模式' : (res && res.offline ? '未检测到可用模型' : 'AI 未返回内容'))
-      if (!opts.silent) {
-        if (opts.action === 'mistake') {
-          openMistakeModal(null, { ...prefillMistakeFromNote(live), question: questionText.slice(0, 800) })
-          toast('AI 未返回结果（' + why + '），已打开本地错题确认', 'info')
-        } else {
-          toast('AI 整理未完成：' + why + '，已保留本地卡片', 'info')
-        }
-      }
-      return { ok: false, error: why, fallback: true }
+      tagGroups: tagGroupList.value.map(g => ({ name: g.name, tags: g.tags.map(t => t.name) })),
+      images: images.map(im => im.dataUrl),
+      chunkNote: chunkNote || undefined
     }
-    const parsed = parseStudyJson(res.text)
-    if (!parsed) throw new Error('AI 返回内容不是有效 JSON')
-    const result = normalizeStudyResult(parsed, { text: questionText, title: live.title, subject: live.subject, subjects: subjectList.value.map(s => s.name), contentType: contentHint, choiceOptions: choiceOptions || undefined })
-    const hasLegacy = !!(result.core.length || result.related.length || result.pitfalls.length || result.quiz.length || result.question)
-    const hasCustom = (result.cards || []).some(c => c && ((c.items && c.items.length) || (c.text && String(c.text).trim()) || (c.quiz && c.quiz.length)))
+    const callOnce = async (retry) => {
+      const messages = buildStudyMessages(sourceText, { ...baseOpts, consistencyRetry: retry || undefined })
+      let res = null
+      try { res = await call('aiTaskAsync', { task: AI_STUDY_TASK, messages, mode: state.ai && state.ai.mode, modelKey: images.length ? 'vision' : 'organize' }, 180000) }
+      catch (e) { res = { ok: false, error: e && e.message ? e.message : String(e) } }
+      if (!res || !res.ok || res.manual || !res.text) {
+        const why = (res && res.error) || (res && res.manual ? '当前为复制桥接模式' : (res && res.offline ? '未检测到可用模型' : 'AI 未返回内容'))
+        throw new Error(why)
+      }
+      const parsed = parseStudyJson(res.text)
+      if (!parsed) throw new Error('AI 返回内容不是有效 JSON')
+      const result = normalizeStudyResult(parsed, { text: sourceText, title: live.title, subject: live.subject, subjects: subjectList.value.map(s => s.name), contentType: contentHint, choiceOptions: choiceOptions || undefined })
+      return { result, res }
+    }
+    let callResult = await callOnce(false)
+    let result = callResult.result
+    let res = callResult.res
+    let consistency = sourceText.trim() ? checkStudyConsistency(sourceText, result) : { ok: true, score: 1, issues: [] }
+    if (!consistency.ok) {
+      // 一致性未通过：带 consistencyRetry 提示再重试一次，仍不通过则抛错，不写入 live
+      callResult = await callOnce(true)
+      result = callResult.result; res = callResult.res
+      consistency = sourceText.trim() ? checkStudyConsistency(sourceText, result) : { ok: true, score: 1, issues: [] }
+    }
+    if (!consistency.ok) {
+      const err = new Error('一致性校验未通过：' + (consistency.issues || []).join('；'))
+      err.inconsistent = true
+      throw err
+    }
+    return { result, consistency, provider: res.provider || '', model: res.model || '' }
+  }
+
+  try {
+    const blocks = splitQuestionBlocks(questionText)
+    let results
+    if (blocks.length > 1) {
+      // 逐题隔离：每个题目块单独整理；图片数与题数一致时只配对应图片，否则全部图片带 caption 传入，避免串题
+      const per = []
+      blocks.forEach((block, bi) => {
+        const images = visionImages.length === blocks.length ? [visionImages[bi]] : visionImages
+        per.push(enrichOne(block.text, images, `第 ${bi + 1}/${blocks.length} 题`))
+      })
+      results = await Promise.all(per)
+    } else {
+      // 长文不截断：题干 >4200 字按 splitLongText 分段，逐段调用 AI 并 normalize，再合并
+      const chunks = questionText.length > 4200 ? splitLongText(questionText, 4200) : [questionText]
+      results = []
+      for (let i = 0; i < chunks.length; i++) {
+        results.push(await enrichOne(chunks[i], visionImages, chunks.length > 1 ? `第 ${i + 1}/${chunks.length} 段` : undefined))
+      }
+    }
+    // 合并各题/各段结果
+    const merged = mergeStudyResults(results.map(r => r.result))
+    // 保存 live 前统一做一致性校验：source 原文 vs 合并结果；明显跑题则中止，不写 live.doc/live.plain/错题库
+    const consistencySummary = questionText.trim() ? checkStudyConsistency(questionText, merged) : { ok: true, score: 1, issues: [] }
+    if (!consistencySummary.ok) {
+      const err = new Error('一致性校验未通过：' + (consistencySummary.issues || []).join('；'))
+      err.inconsistent = true
+      throw err
+    }
+    const contentHint = (live.manualFields && live.manualFields.contentType) ? live.contentType
+      : ((opts.contentType === 'knowledge' || opts.contentType === 'question') ? opts.contentType : '')
+    const aiTabs = resolveAiTabs(live.doc, { contentType: contentHint || live.contentType || 'question', tabsCustomized: !!live.tabsCustomized })
+    const hasLegacy = !!(merged.core.length || merged.related.length || merged.pitfalls.length || merged.quiz.length || merged.question)
+    const hasCustom = (merged.cards || []).some(c => c && ((c.items && c.items.length) || (c.text && String(c.text).trim()) || (c.quiz && c.quiz.length)))
     if (aiTabs.length && !hasLegacy && !hasCustom) {
       throw new Error('AI 没有返回可用的选项卡内容')
     }
     const tabReport = { updated: [], missing: [], preserved: [] }
-    const doc = composeStudyDoc(result, live.doc, { fallbackText: questionText, sourceTitle: live.title, badge: 'AI 整理', tabs: aiTabs, report: tabReport })
+    const doc = composeStudyDoc(merged, live.doc, { fallbackText: questionText, sourceTitle: live.title, badge: 'AI 整理', tabs: aiTabs, report: tabReport })
+    // 原题保护：composeStudyDoc 优先保留旧原题卡片/fallbackText，AI result.question 不会覆盖 live 原题；这里也不把 result.question 写回 live
     live.doc = doc
     live.plain = plainFromDoc(doc)
     live.wordCount = countChars(live.plain)
     live.preview = previewOf(live.plain, 78)
-    applyStudyMeta(live, result, opts)
+    applyStudyMeta(live, merged, opts)
     // 归档记录：无论定时归档、关闭定时后的立即整理还是手动「AI 整理」，都写入归档时间、模型与知识点
     live.aiArchivedAt = localStamp()
-    live.aiArchivedBy = [res.provider, res.model].filter(Boolean).join(' · ') || 'AI'
+    const whoParts = results.map(r => [r.provider, r.model].filter(Boolean).join(' · ')).filter(Boolean)
+    live.aiArchivedBy = whoParts[0] || 'AI'
     live.knowledgePoints = [...new Set([
-      ...(result.tags || []),
-      ...((result.mistakes || []).map(m => m.chapter).filter(Boolean))
+      ...(merged.tags || []),
+      ...((merged.mistakes || []).map(m => m.chapter).filter(Boolean))
     ])].slice(0, 12)
     if (live.id === state.currentId) {
       state.docRevision++
@@ -1668,10 +1823,10 @@ async function runAiEnrichment(note, opts = {}) {
     } else {
       await persistNoteSilently(live)
     }
-    // V11.0：纯知识点不自动收录错题，也不生成“同类错题”；仅题目类笔记按 AI 结果入库
-    const isKnowledge = live.contentType === 'knowledge' || result.contentType === 'knowledge'
-    const savedMistakes = isKnowledge ? 0 : await saveAiMistakesForNote(live, result, { action: opts.action, questionText })
-    const who = res.model ? `${res.provider || 'AI'} · ${res.model}` : (res.provider || 'AI')
+    // V11.0：纯知识点不自动收录错题，也不生成“同类错题”；仅题目类笔记按 AI 结果入库（一致性通过后才写入错题库）
+    const isKnowledge = live.contentType === 'knowledge' || merged.contentType === 'knowledge'
+    const savedMistakes = isKnowledge ? 0 : await saveAiMistakesForNote(live, merged, { action: opts.action, questionText })
+    const who = whoParts[0] || 'AI'
     const missingTabs = (tabReport.missing || []).filter(Boolean)
     const missingTip = missingTabs.length
       ? `；但未返回「${missingTabs.slice(0, 3).join('、')}」${missingTabs.length > 3 ? '等' : ''}，已保留原内容，可补充更具体的要求后重试`
@@ -1683,14 +1838,14 @@ async function runAiEnrichment(note, opts = {}) {
         toast((savedMistakes ? `AI 已生成重点/关联/易错/自测，并收录 ${savedMistakes} 道错题（${who}）` : (isKnowledge ? `AI 已整理知识点卡片（${who}）` : `AI 已生成重点/关联/易错/自测（${who}）`)) + missingTip, missingTabs.length ? 'info' : 'success')
       }
     }
-    return { ok: true, ai: true, provider: res.provider || '', model: res.model || '', result, savedMistakes }
+    return { ok: true, ai: true, provider: results[0].provider || '', model: results[0].model || '', result: merged, savedMistakes, consistency: consistencySummary }
   } catch (e) {
     const msg = e && e.message ? e.message : String(e)
     if (!opts.silent) {
       if (opts.action === 'mistake') openMistakeModal(null, { ...prefillMistakeFromNote(live), question: questionText.slice(0, 800) })
       toast('AI 整理失败：' + msg + '，已保留本地卡片', 'error')
     }
-    return { ok: false, error: msg, fallback: true }
+    return { ok: false, error: (e && e.inconsistent) ? 'inconsistent' : msg, fallback: true }
   } finally {
     if (state.aiEnrich.noteId === live.id) state.aiEnrich = { active: false, noteId: '', title: '', detail: '', error: '' }
   }
@@ -1830,7 +1985,9 @@ export async function askAiAboutMistake(id, mode = 'explain') {
   setTimeout(() => { runAi('followup', { question }).catch(() => {}) }, 60)
   return question
 }
-export function maybeStartReview() { if (state.nav.view === 'review') { /* 预览页由按钮启动 */ } }
+// 预留入口：复习会话当前由 Review 页内按钮启动，宿主 openReview 事件只负责切换视图；
+// 此函数为空操作占位，后续如需自动开启复习会话在此实现，调用方不依赖其副作用。
+export function maybeStartReview() { /* 预留：见上方注释 */ }
 
 // ---------- inbox ----------
 export async function deleteInboxItem(id) {
@@ -1859,22 +2016,16 @@ export async function saveInboxItem(item) {
 }
 export async function mergeInboxItems(items, folderId = null) {
   if (!items || !items.length) return null
-  const shots = []
-  const texts = []
-  const annotationPages = []
-  for (const it of items) {
-    // 保留条目本身的完整文本（含用户在收集箱里手动补充/编辑的内容），不要让截图 OCR 把它盖掉
-    const ownText = String(it.text || '').trim()
-    if (ownText) texts.push(ownText)
-    else if (Array.isArray(it.shots)) for (const sh of it.shots) { if (sh && sh.text) texts.push(sh.text) }
-    if (Array.isArray(it.shots)) for (const sh of it.shots) if (sh) shots.push(sh)
-    if (Array.isArray(it.annotationPages)) annotationPages.push(...it.annotationPages)
-  }
-  const text = [...new Set(texts)].join('\n')
+  // 用 mergeCaptureItems 保留多图/多题一一对应：按条目顺序生成【题目 n】块，图片带 caption/itemIndex
+  const merged = mergeCaptureItems(items)
+  const text = merged.text || ''
+  const images = Array.isArray(merged.images) ? merged.images : []
+  const shots = images.map(im => ({ rel: im.rel, kind: 'image', text: im.caption || '', caption: im.caption || '', itemIndex: im.itemIndex }))
+  const annotationPages = Array.isArray(merged.annotationPages) ? merged.annotationPages : []
   const subjects = [...new Set(items.map(x => x && x.subject).filter(Boolean))]
   const subject = subjects.length === 1 ? subjects[0] : ''
-  const merged = { title: items.length === 1 ? (items[0].title || '') : (items[0].title || '收集整理').replace(/^WPS 截图 · /, '') + ' 等 ' + items.length + ' 项', text, shots }
-  const note = await consumeCapture({ action: 'note', shots, text, title: merged.title, subject, folderId, annotationPages, fromInbox: true })
+  const title = items.length === 1 ? (items[0].title || '') : (items[0].title || '收集整理').replace(/^WPS 截图 · /, '') + ' 等 ' + items.length + ' 项'
+  const note = await consumeCapture({ action: 'note', shots, text, title, subject, folderId, annotationPages, fromInbox: true })
   if (!note) return null
   for (const it of items) await deleteInboxItem(it.id)
   state.nav.view = 'inbox'
@@ -1898,7 +2049,9 @@ export async function consumeCapture(payload) {
   const ctype = payload.contentType ? normalizeContentType(payload.contentType, text) : detectContentType(text)
   const explicitSubject = payload.subjectManual && payload.subject && allowedSubjects.includes(payload.subject) ? payload.subject : ''
   const localSubject = explicitSubject || pickSubjectForText(text, allowedSubjects, { title: payload.title || '' })
-  const info = structuredDocFromText(text, shots.filter(s => s.rel), payload.title || '', { contentType: ctype, subject: localSubject })
+  // 截图按顺序带上 caption，保证多图/多题与【题目 n】块一一对应，不串题
+  const images = shots.filter(s => s.rel).map(s => ({ rel: s.rel, caption: s.caption || s.text || '' }))
+  const info = structuredDocFromText(text, images, payload.title || '', { contentType: ctype, subject: localSubject })
   // V10.9-M：来自收集箱/错题画板的手写批注随截图一起进入原题卡片
   if (Array.isArray(payload.annotationPages) && payload.annotationPages.length) {
     const qCard = findCardDeep(info.doc.content, 'question')
@@ -1938,6 +2091,12 @@ export async function consumeCapture(payload) {
     toast('保存笔记失败，收集内容仍保留：' + saveErr, 'error')
     return null
   }
+  if (String(payload.id || '').startsWith('capture_')) {
+    try {
+      const ack = await call('deleteInboxItem', { id: payload.id })
+      if (ack?.ok) state.inbox = state.inbox.filter(it => it.id !== payload.id)
+    } catch { toast('已保存笔记，收集箱保留了一份副本', 'info') }
+  }
   const isMistake = payload.action === 'mistake'
   const wantAi = payload.useAi !== false && aiAutoAvailable()
   const archiveCfg = archiveConfig()
@@ -1971,25 +2130,32 @@ export async function importFilesAsNote() {
   let res
   try { res = await call('importFiles', {}, 60000) } catch (e) { toast('导入失败：' + (e.message || e), 'error'); return }
   if (!res || res.canceled || !res.items || !res.items.length) return
+  // 宿主把读取 / 解码失败的条目连同 error 一并放入 items；前端先分离失败项，避免空内容混进新笔记
+  const failedItems = res.items.filter(i => i && i.error)
+  const okItems = res.items.filter(i => i && !i.error)
+  if (!okItems.length) { showImportReport(failedItems, '导入失败'); return }
   toast('正在识别导入的图片与文本…', 'info')
   const shots = []; const texts = []
-  for (const it of res.items) {
+  const ocrEmpty = []
+  for (const it of okItems) {
     if (it.kind === 'image') {
       let text = '', ocrTables = []
       try { const ocr = await call('ocrAsset', { rel: it.rel }, 120000); if (ocr && ocr.ok) { text = ocr.text || ''; ocrTables = ocr.tables || [] } } catch (e) {}
       shots.push({ rel: it.rel, kind: 'image', text, caption: it.name || '' })
       if (text) texts.push(text)
       for (const tb of ocrTables) texts.push(tb)
+      if (!text && !ocrTables.length) ocrEmpty.push({ name: it.name || it.rel || '图片', rel: it.rel, error: '图片识别为空，未提取到文字' })
     } else if (it.text) {
       texts.push(it.text)
       shots.push({ rel: null, kind: 'text', text: it.text })
     }
   }
+  failedItems.push(...ocrEmpty)
   const text = texts.join('\n')
   const allowedSubjects = subjectList.value.map(s => s.name)
   const ctype = detectContentType(text)
-  const localSubject = pickSubjectForText(text, allowedSubjects, { title: res.items.find(i => i.kind === 'image')?.name?.replace(/\.[^.]+$/, '') || '' })
-  const info = structuredDocFromText(text, shots.filter(s => s.rel), res.items.find(i => i.kind === 'image')?.name?.replace(/\.[^.]+$/, '') || '', { contentType: ctype, subject: localSubject })
+  const localSubject = pickSubjectForText(text, allowedSubjects, { title: okItems.find(i => i.kind === 'image')?.name?.replace(/\.[^.]+$/, '') || '' })
+  const info = structuredDocFromText(text, shots.filter(s => s.rel), okItems.find(i => i.kind === 'image')?.name?.replace(/\.[^.]+$/, '') || '', { contentType: ctype, subject: localSubject })
   const now = localStamp()
   const note = {
     id: uid('n'), title: info.title || '导入资料', subject: localSubject || info.subject, folderId: null, contentType: ctype, tags: info.tags, favorite: false,
@@ -1997,12 +2163,25 @@ export async function importFilesAsNote() {
     wordCount: countChars(info.plain), preview: previewOf(info.plain, 78), source: '导入资料'
   }
   await flushSave()
+  const prevCurrentId = state.currentId
+  const prevNavView = state.nav.view
   state.notes.unshift(note)
   state.nav.view = 'notes'; state.nav.subject = ''; state.nav.folderId = ''; state.nav.tag = ''; state.nav.tagGroup = ''; state.nav.recent = false
   setCurrentNoteLocal(note.id)
   const saved = await call('saveNote', { note: snapshotNote(note) }).catch(() => null)
-  if (saved && saved.note) note.updatedAt = saved.note.updatedAt
-  toast(`已导入 ${shots.length} 项资料，并整理为《${note.title}》`, 'success')
+  if (!saved || !saved.note) {
+    // 写盘失败：回滚内存状态，不把未持久化笔记留在本地，也不登记进 AI 归档队列（与 consumeCapture 口径一致）
+    state.notes = state.notes.filter(x => x.id !== note.id)
+    state.nav.view = prevNavView
+    setCurrentNoteLocal(prevCurrentId)
+    failedItems.push({ name: note.title, rel: null, error: '笔记保存失败，已撤销本地草稿' })
+    showImportReport(failedItems, '导入失败')
+    toast('保存笔记失败，导入草稿已撤销', 'error')
+    return null
+  }
+  note.updatedAt = saved.note.updatedAt
+  if (failedItems.length) showImportReport(failedItems, '部分资料导入失败')
+  else toast(`已导入 ${shots.length} 项资料，并整理为《${note.title}》`, 'success')
   // 新导入的资料视为新增笔记：仅在开启定时归档且 AI 可用时入队，已有旧笔记不会被扫描重整理
   if (aiAutoAvailable() && archiveConfig().enabled) {
     enqueueAiArchive(note, { action: 'note', fresh: true, questionText: cleanQuestionText(text) })
@@ -2084,6 +2263,22 @@ function sanitizeLoadedDocs(docs) {
       if (dropped) { doc.progress = pruned; changed = true }
     }
     const legacyRepairs = []
+    // V11.3.7：旧文档里的“波长 0.4 A”恢复为 Å；已解析 PDF 触发一次 V11.3.7 版面/公式回填
+    for (const b of doc.blocks) {
+      if (!b) continue
+      if (typeof b.text === 'string') { const nt = normalizeAngstromText(b.text); if (nt !== b.text) { b.text = nt; changed = true } }
+      if (typeof b.rawText === 'string') { const nt = normalizeAngstromText(b.rawText); if (nt !== b.rawText) { b.rawText = nt; changed = true } }
+      if (Array.isArray(b.options)) {
+        for (const o of b.options) {
+          if (!o || typeof o.text !== 'string') continue
+          const nt = normalizeAngstromText(o.text)
+          if (nt !== o.text) { o.text = nt; changed = true }
+        }
+      }
+    }
+    if (doc.kind === 'pdf' && doc.status === 'parsed' && doc.layoutV118 !== true && (doc.pages || []).some(p => p && p.ocrRel)) {
+      if (doc.layoutV116) { doc.layoutV116 = false; changed = true }
+    }
     for (const b of doc.blocks) {
       if (!b || b.type !== 'question' || !isChoiceBlock(b)) continue
       const rawBefore = String(b.answer || '').trim()
@@ -2119,6 +2314,8 @@ function openDocumentById(docId) {
   state.nav.view = 'docs'
   state.nav.recent = false
   state.nav.subject = ''; state.nav.folderId = ''; state.nav.tag = ''; state.nav.tagGroup = ''; state.nav.search = ''
+  const opened = findDoc(docId)
+  if (opened) scheduleLayoutBackfill(opened)
 }
 export function closeDocument() {
   state.activeDocId = null
@@ -2169,21 +2366,45 @@ export async function deleteDocument(docId) {
 }
 
 // ---------- 拖入上传 / 选择导入 ----------
+function readBlobBase64(blob) {
+  return new Promise((resolve, reject) => {
+    try {
+      const fr = new FileReader()
+      fr.onload = () => {
+        const s = String(fr.result || '')
+        const i = s.indexOf(',')
+        resolve(i >= 0 ? s.slice(i + 1) : s)
+      }
+      fr.onerror = () => reject(fr.error || new Error('读取分片失败'))
+      fr.readAsDataURL(blob)
+    } catch (e) { reject(e) }
+  })
+}
+
+// V12.0.0：分片上传不再一次性 arrayBuffer 整文件（大文件会同时占用双份内存并卡住主线程），
+// 改为按 4MB 切片读取 + FileReader 异步 base64，减少 3/4 的 RPC 往返与同步编码阻塞。
 async function uploadDocFile(file, onProgress) {
-  if (!isHost) throw new Error('拖入 PDF / Word 需要在 StudyMoon 桌面客户端中使用')
-  const buf = await file.arrayBuffer()
-  const u8 = new Uint8Array(buf)
-  if (!u8.length) throw new Error('文件内容为空')
-  const begin = await call('docUploadBegin', { name: file.name, size: u8.length }, 30000)
+  if (!isHost) throw new Error('拖入照片、PDF 或 Word 需要在 StudyMoon 桌面客户端中使用')
+  const total = Number(file && file.size) || 0
+  if (!total) throw new Error('文件内容为空')
+  const begin = await call('docUploadBegin', { name: file.name, size: total }, 30000)
   if (!begin || begin.ok === false || !begin.uploadId) throw new Error((begin && begin.error) || '无法创建上传会话')
-  const CH = 1024 * 1024
+  const CH = 4 * 1024 * 1024
   let off = 0
-  while (off < u8.length) {
-    const part = u8.subarray(off, Math.min(u8.length, off + CH))
-    const r = await call('docUploadChunk', { uploadId: begin.uploadId, dataBase64: bytesToBase64(part) }, 60000)
+  while (off < total) {
+    const end = Math.min(total, off + CH)
+    const part = file.slice(off, end)
+    let dataBase64 = ''
+    try {
+      dataBase64 = await readBlobBase64(part)
+    } catch (e) {
+      const buf = await part.arrayBuffer()
+      dataBase64 = bytesToBase64(new Uint8Array(buf))
+    }
+    const r = await call('docUploadChunk', { uploadId: begin.uploadId, dataBase64 }, 120000)
     if (!r || r.ok === false) throw new Error((r && r.error) || '分片上传失败')
-    off += part.length
-    if (onProgress) onProgress(off, u8.length)
+    off = end
+    if (onProgress) onProgress(off, total)
   }
   const fin = await call('docUploadFinish', { uploadId: begin.uploadId }, 30000)
   if (!fin || !fin.id) throw new Error((fin && fin.error) || '保存上传文件失败')
@@ -2230,8 +2451,8 @@ export async function importDocsPick() {
 }
 
 export async function importDroppedDocuments(fileList) {
-  const files = Array.from(fileList || []).filter(f => f && /\.(pdf|docx|doc)$/i.test(f.name || ''))
-  if (!files.length) { toast('请拖入 PDF 或 Word 文件（.pdf / .docx / .doc）', 'info'); return false }
+  const files = Array.from(fileList || []).filter(f => f && /\.(pdf|docx|doc|jpg|jpeg|png|bmp|webp)$/i.test(f.name || ''))
+  if (!files.length) { toast('请拖入照片（JPG、PNG、WebP、BMP）、PDF 或 Word 文件', 'info'); return false }
   if (state.docImport.active) { toast('上一批资料还在导入中，请稍候', 'info'); return false }
   state.nav.view = 'docs'
   const metas = []
@@ -2267,6 +2488,147 @@ export async function importDroppedDocuments(fileList) {
 
 // ---------- 解析（PDF / Word + 扫描页自动 OCR，可暂停/取消） ----------
 const parsingDocIds = new Set()
+const yieldToMain = () => new Promise(r => setTimeout(r, 0))
+
+// ---------- V11.3.5/V11.3.6 旧文档版面/题图/公式选项无感回填 ----------
+// 旧版解析出的 PDF：题块 rect 是整页横条、没有题图、公式选项被 OCR 拆碎成主观题。
+// 打开时后台用已有 OCR 页面图重新取真实行框/题图/2×2 公式选项组，只更新 rect、figures、options 与 LaTeX 公式行，
+// 绝不动用户手改内容与作答进度，保存后下次直接命中 layoutV118。
+const layoutBackfillSet = new Set()
+function scheduleLayoutBackfill(doc) {
+  if (!doc || doc.kind !== 'pdf' || doc.status !== 'parsed' || doc.layoutV118) return
+  if (!Array.isArray(doc.blocks) || !doc.blocks.length) return
+  if (!(doc.pages || []).some(p => p && p.ocrRel)) return
+  if (layoutBackfillSet.has(doc.id)) return
+  layoutBackfillSet.add(doc.id)
+  setTimeout(() => {
+    backfillDocLayoutL115(doc).catch(() => {}).finally(() => {
+      layoutBackfillSet.delete(doc.id)
+      // 回填过程中若用户正好切到别的资料，回到这份资料时仍可应用最新结果（已写入 doc 对象）
+    })
+  }, 240)
+}
+
+async function backfillDocLayoutL115(doc) {
+  if (!doc || doc.layoutV118) return false
+  const pagesIn = (doc.pages || []).map(p => ({
+    n: p.n, w: p.w, h: p.h, scanned: !!p.scanned, ocr: !!p.ocr, ocrTried: !!p.ocrTried,
+    ocrRel: p.ocrRel || '', text: p.text || '',
+    lines: Array.isArray(p.lines) ? p.lines.slice() : [],
+    figures: Array.isArray(p.figures) ? p.figures.slice() : [],
+    optionGroups: Array.isArray(p.optionGroups) ? p.optionGroups.slice() : [],
+    formulaBlocks: Array.isArray(p.formulaBlocks) ? p.formulaBlocks.slice() : []
+  }))
+  let updated = false
+  for (const pg of pagesIn) {
+    if (!pg.ocrRel) continue
+    let r = null
+    try { r = await call('ocrAsset', { rel: pg.ocrRel, pdfPage: true }, 120000) } catch (e) { r = null }
+    if (!r || !r.ok) continue
+    const lns = ocrPayloadToPdfLines(r, pg.w, pg.h)
+    if (!lns.length) continue
+    pg.lines = lns
+    pg.figures = ocrPayloadToFigures(r)
+    pg.optionGroups = ocrPayloadToOptionGroups(r)
+    pg.formulaBlocks = ocrPayloadToFormulaBlocks(r)
+    updated = true
+  }
+  if (!updated) return false
+  let layoutBlocks = []
+  try {
+    layoutBlocks = segmentBlocks(pagesIn, { kind: 'pdf' }) || []
+    attachFiguresToBlocks(layoutBlocks, pagesIn)
+    attachOptionRegionsToBlocks(layoutBlocks, pagesIn)
+  } catch (e) { return false }
+  // 把新的真实 rect / figures 映射回原 block（保持原 id、题目文字、答案与进度不动）
+  const used = new Set()
+  for (const b of (doc.blocks || [])) {
+    if (!b) continue
+    let best = null, bestScore = -Infinity
+    for (const nb of layoutBlocks) {
+      if (used.has(nb) || Number(nb.page) !== Number(b.page)) continue
+      let score = 0
+      if (b.type === nb.type) score += 20
+      if (b.type === 'question' && b.num && nb.num === b.num) score += 100
+      if (b.type === 'knowledge' && b.title === nb.title) score += 30
+      const bt = blockFullText(b).replace(/\s+/g, '').slice(0, 40)
+      const nt = blockFullText(nb).replace(/\s+/g, '').slice(0, 40)
+      if (bt.length >= 8 && nt.length >= 8) {
+        if (bt.slice(0, 14) === nt.slice(0, 14)) score += 50
+        else if (bt.includes(nt.slice(0, 10)) || nt.includes(bt.slice(0, 10))) score += 30
+      }
+      if (score > bestScore) { bestScore = score; best = nb }
+    }
+    if (best && bestScore >= 20) {
+      used.add(best)
+      if (best.rect) b.rect = best.rect
+      if (Array.isArray(best.figures) && best.figures.length) b.figures = best.figures
+      else if (Array.isArray(b.figures) && b.figures.length) { /* 保留已有题图元数据 */ }
+      // V11.3.7：非手改题目用新版重切结果恢复题干（含 Å、分段函数 LaTeX 行、选项碎行清理）
+      if (!b.manualEdit && b.type === 'question' && best.type === 'question' && typeof best.text === 'string' && best.text.trim()) {
+        const bt = best.text.indexOf('\\begin{cases}') >= 0 ? polishPiecewiseBlockText(best.text) : polishMathStemText(best.text, best.options || [])
+        b.text = bt
+        refreshQuestionTitle(b, bt)
+        if (best.rawText) b.rawText = best.rawText
+      }
+      // V11.3.6/V11.3.7：公式选项组回填（如第3/4/5题），优先用 LaTeX 文本重建 A–D；仅识别失败项回退原卷裁图
+      const bestHasLatexOpts = Array.isArray(best.options) && best.options.some(o => o && o.latex)
+      if (!b.manualEdit && Array.isArray(best.options) && best.options.length >= 2 && ((Array.isArray(best.optionRegions) && best.optionRegions.length) || bestHasLatexOpts)) {
+        b.options = best.options
+        if (Array.isArray(best.optionRegions) && best.optionRegions.length) b.optionRegions = best.optionRegions
+        else if (b.optionRegions) delete b.optionRegions
+        if (best.qtype) b.qtype = best.qtype
+        if (b.text) b.text = stripLooseOptionTail(b.text)
+      }
+      // V11.3.6：旧解析把“数值+单位 A，”误认成选项 A（如第7题“0.4 A，则U约为（）”），
+      // 导致题干截断、A 选项里重复出现“A.940V”。新规则重切出的 best 已恢复正确，用其修复旧块。
+      if (!b.manualEdit && b.type === 'question' && best.type === 'question') {
+        const oldA = (b.options || []).find(o => o && String(o.key).toUpperCase() === 'A')
+        const newA = (best.options || []).find(o => o && String(o.key).toUpperCase() === 'A')
+        const brokenInlineA = !!(oldA && /\n\s*A\s*[.．、,，:：)）]\s*\S/.test(String(oldA.text || '')))
+        if (brokenInlineA && newA && !/\n\s*A\s*[.．、,，:：)）]\s*\S/.test(String(newA.text || ''))) {
+          b.text = best.text
+          b.options = best.options
+          b.qtype = best.qtype || 'choice'
+        }
+      }
+      // 旧解析把“（1题图） (2题图）”图注行粘进了最后一项选项/rawText；回填时顺手清掉，不动题干、答案与手改内容
+      if (!b.manualEdit) {
+        if (b.rawText) b.rawText = stripFigureCaptionLines(b.rawText)
+        if (Array.isArray(b.options)) {
+          for (const o of b.options) {
+            if (o && typeof o.text === 'string' && /\n/.test(o.text)) o.text = stripFigureCaptionLines(o.text).trim()
+          }
+          // V11.3.8：旧块保留的选项（如第2题 2/3 倍）与回填覆盖的选项（第3/5题）统一做分式 LaTeX 归一
+          polishMathOptionFractions(b.options)
+        }
+      }
+      // V11.3.8：回填后统一重算非手改题目的自动学科/章节（含第7/12/13题近代物理归类），不覆盖手动学科
+      if (!b.manualEdit && b.type === 'question' && b.subjectAuto !== false && !doc.subjectManual) {
+        const full = blockFullText(b)
+        const audit = subjectAudit(full, { title: doc.title || '' })
+        const allowed = subjectList.value.map(s => s.name)
+        b.subject = pickSubjectForText(full, allowed, { title: doc.title || '' })
+        b.subjectAuto = true
+        b.subjectConfidence = audit.confidence
+        if (audit.chapter && audit.chapter.chapter && audit.chapter.chapter !== '未分类') b.chapter = audit.chapter.chapter
+      }
+    }
+  }
+  doc.pages = pagesIn.map(p => ({
+    n: p.n, w: p.w, h: p.h, scanned: !!p.scanned, ocr: !!p.ocr, ocrTried: !!p.ocrTried,
+    ocrRel: p.ocrRel || '', text: p.text || '', lines: p.ocr ? (p.lines || []) : [], figures: p.figures || [],
+    optionGroups: p.optionGroups || [], formulaBlocks: p.formulaBlocks || []
+  }))
+  try { await materializeBlockFigures(doc, doc.blocks || []) } catch (e) {}
+  try { await materializeBlockOptions(doc, doc.blocks || []) } catch (e) {}
+  doc.layoutV115 = true
+  doc.layoutV116 = true
+  doc.layoutV117 = true
+  doc.layoutV118 = true
+  try { await persistDocMeta(doc) } catch (e) {}
+  return true
+}
 
 export function toggleDocParsePause() {
   if (!state.docTask.active || state.docTask.kind !== 'parse') return
@@ -2305,11 +2667,20 @@ export async function parseDocumentById(docId, opts = {}) {
   doc.parseProgress = { phase: 'read', current: 0, total: Math.max(1, Number(doc.size) || 1), detail: '准备解析资料…' }
   state.docTask = { active: true, docId, kind: 'parse', title: doc.title || doc.filename || '资料', current: 0, total: Math.max(1, Number(doc.size) || 1), detail: '准备解析资料…', error: '' }
   const myToken = docId
+  let lastProgressAt = 0
+  let lastProgressPhase = ''
   const onProgress = (pr) => {
     if (!pr) return
+    // V12.0.0：解析进度节流（阶段切换立即刷新，同阶段最多 12 次/秒），避免大文件逐页触发整页响应式重绘。
+    const now = typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now()
+    const phase = String(pr.phase || '')
+    const isDone = Number(pr.current || 0) >= Number(pr.total || 1)
+    if (!isDone && phase === lastProgressPhase && now - lastProgressAt < 80) return
+    lastProgressAt = now
+    lastProgressPhase = phase
     doc.parseProgress = pr
     if (state.docTask.active && state.docTask.docId === myToken) {
-      state.docTask = { active: true, docId, kind: 'parse', title: doc.title || doc.filename || '资料', current: pr.current || 0, total: pr.total || 1, detail: pr.detail || '', error: '' }
+      state.docTask = { active: true, docId, kind: 'parse', title: doc.title || doc.filename || '资料', current: pr.current || 0, total: pr.total || 1, detail: pr.detail || '', phase: pr.phase || '', error: '' }
     }
   }
   const control = {
@@ -2330,20 +2701,29 @@ export async function parseDocumentById(docId, opts = {}) {
     const docManual = !!(doc.subject && doc.subjectManual !== false)
     const allNewText = newBlocks.map(blockFullText).join('\n').slice(0, 12000)
     doc.autoSubject = pickSubjectForText(allNewText, allowedNames, { title: docTitle })
+    let subjDone = 0
     for (const b of newBlocks) {
       const full = blockFullText(b)
       const audit = subjectAudit(full, { title: docTitle })
-      b.subject = docManual ? pickSubjectFromList(doc.subject, allowedNames) : pickSubjectForText(full, allowedNames, { title: docTitle })
+      // V12.0.0：复用同一次 subjectAudit 结果，避免每块重复跑整套关键词/正则；大批量时每 80 块让出主线程一次，防止导入后界面卡死。
+      b.subject = docManual ? pickSubjectFromList(doc.subject, allowedNames) : pickSubjectForText(full, allowedNames, { title: docTitle, audit })
       b.subjectAuto = !docManual
       b.subjectConfidence = audit.confidence
-      b.chapter = docManual ? (audit.chapter && audit.chapter.chapter !== '未分类' ? audit.chapter.chapter : '') : (audit.chapter && audit.chapter.chapter !== '未分类' ? audit.chapter.chapter : '')
+      b.chapter = (audit.chapter && audit.chapter.chapter !== '未分类') ? audit.chapter.chapter : ''
+      if ((++subjDone % 80) === 0) await yieldToMain()
     }
     // 新分块会换新 id：按结构把旧的作答进度迁移过来，无法对应的旧/孤儿进度随之清理。
     const remappedProgress = remapDocProgress(prevResult.blocks, prevResult.progress, newBlocks)
     doc.kind = res.kind
-    doc.pages = (res.pages || []).map(p => ({ n: p.n, w: p.w, h: p.h, scanned: !!p.scanned, ocr: !!p.ocr, ocrTried: !!p.ocrTried, ocrRel: p.ocrRel || '', text: p.text || '' }))
+    doc.pages = (res.pages || []).map(p => ({ n: p.n, w: p.w, h: p.h, scanned: !!p.scanned, ocr: !!p.ocr, ocrTried: !!p.ocrTried, ocrRel: p.ocrRel || '', text: p.text || '', lines: p.ocr ? (p.lines || []) : [], figures: p.figures || [], optionGroups: p.optionGroups || [] }))
     doc.html = res.html || ''
     doc.blocks = newBlocks
+    if (res.kind === 'pdf') {
+      try { await materializeBlockFigures(doc, newBlocks) } catch (e) {}
+      try { await materializeBlockOptions(doc, newBlocks) } catch (e) {}
+      doc.layoutV115 = true
+      doc.layoutV116 = true
+    }
     doc.progress = remappedProgress
     doc.stats = res.stats || {}
     doc.warnings = res.warnings || []
@@ -2351,7 +2731,10 @@ export async function parseDocumentById(docId, opts = {}) {
     doc.parsedAt = localStamp()
     doc.updatedAt = localStamp()
     if (!doc.title || doc.title === doc.filename) doc.title = doc.title || doc.filename
-    await persistDocMeta(doc)
+    if (!await persistDocMeta(doc)) {
+      toast('资料解析完成，但结果未写入磁盘。请检查存储空间及数据目录权限后重试。', 'error')
+      return false
+    }
     const st = doc.stats || {}
     if (!doc.blocks.length) {
       toast(`《${doc.title}》解析完成，但没有识别到文字内容${doc.warnings && doc.warnings.length ? '：' + doc.warnings[0] : ''}`, 'info')
@@ -2391,12 +2774,80 @@ export async function parseDocumentById(docId, opts = {}) {
 }
 
 // ---------- 题图裁切 / 刷题判分 / 错题收录 ----------
-export async function ensureBlockImage(doc, block) {
+// V11.3.5：把已关联到题目块的题图区域从原始 PDF 裁成图片资产，返回可用 rel。
+export async function materializeBlockFigures(doc, blocks) {
+  if (!doc || doc.kind !== 'pdf' || !Array.isArray(blocks)) return 0
+  let made = 0
+  for (const b of blocks) {
+    if (!b || !Array.isArray(b.figures) || !b.figures.length) continue
+    for (const f of b.figures) {
+      if (!f || f.rel) continue
+      const pm = (doc.pages || []).find(p => Number(p.n) === Number(f.page))
+      if (!pm || !pm.w || !pm.h) continue
+      try {
+        const rect = { x: f.x * pm.w, y: f.y * pm.h, w: f.w * pm.w, h: f.h * pm.h }
+        const dataUrl = await renderPdfRegion(doc, f.page, rect, 2.4, 0)
+        const r = await call('saveDataUrl', { dataUrl, ext: '.jpg' }, 90000)
+        if (r && r.rel) { f.rel = r.rel; made++ }
+      } catch (e) {}
+    }
+  }
+  return made
+}
+
+// V11.3.6：把问卷公式选项区域（归一化坐标）从原始 PDF 裁成高清 PNG 资产，写入对应 option.imgRel。
+// 原卷扫描文字很小，用约 2400px 页宽的等效倍率渲染，保证分式/根号细笔画清晰可读。
+export async function materializeBlockOptions(doc, blocks) {
+  if (!doc || doc.kind !== 'pdf' || !Array.isArray(blocks)) return 0
+  let made = 0
+  for (const b of blocks) {
+    if (!b || !Array.isArray(b.optionRegions) || !b.optionRegions.length) continue
+    const opts = Array.isArray(b.options) ? b.options : []
+    for (const reg of b.optionRegions) {
+      if (!reg || !reg.key) continue
+      const opt = opts.find(o => o && String(o.key).toUpperCase() === String(reg.key).toUpperCase())
+      if (!opt || opt.imgRel) continue
+      const pm = (doc.pages || []).find(p => Number(p.n) === Number(reg.page))
+      if (!pm || !pm.w || !pm.h) continue
+      try {
+        const rect = { x: reg.x * pm.w, y: reg.y * pm.h, w: Math.max(4, reg.w * pm.w), h: Math.max(4, reg.h * pm.h) }
+        const sc = Math.min(5, Math.max(3.2, 2400 / (pm.w || 595)))
+        const dataUrl = await renderPdfRegion(doc, reg.page, rect, sc, 0, 'image/png')
+        const r = await call('saveDataUrl', { dataUrl, ext: '.png' }, 90000)
+        if (r && r.rel) { opt.imgRel = r.rel; made++ }
+      } catch (e) {}
+    }
+  }
+  return made
+}
+
+const pendingBlockImages = new WeakMap()
+export async function ensureBlockImage(doc, block, regenerate = false) {
   if (!doc || !block) return ''
-  if (block.imageRel) return block.imageRel
+  if (block.imageRel && !regenerate) return block.imageRel
   if (doc.kind !== 'pdf' || !block.page || !block.rect) return ''
+  if (pendingBlockImages.has(block)) return pendingBlockImages.get(block)
+  const task = captureBlockImage(doc, block).finally(() => pendingBlockImages.delete(block))
+  pendingBlockImages.set(block, task)
+  return task
+}
+async function captureBlockImage(doc, block) {
   try {
-    const dataUrl = await renderPdfRegion(doc, block.page, block.rect, 2)
+    let rect = block.rect
+    // V11.3.5：题块带题图时，截取范围合并题图区域，整理出的笔记/错题也能看到装置图
+    if (Array.isArray(block.figures) && block.figures.length) {
+      const pm = (doc.pages || []).find(p => Number(p.n) === Number(block.page))
+      if (pm && pm.w && pm.h) {
+        let x0 = rect.x, y0 = rect.y, x1 = rect.x + rect.w, y1 = rect.y + rect.h
+        for (const f of block.figures) {
+          if (!f || f.page !== block.page) continue
+          x0 = Math.min(x0, f.x * pm.w); y0 = Math.min(y0, f.y * pm.h)
+          x1 = Math.max(x1, (f.x + f.w) * pm.w); y1 = Math.max(y1, (f.y + f.h) * pm.h)
+        }
+        rect = { x: Math.max(0, x0), y: Math.max(0, y0), w: Math.max(24, x1 - Math.max(0, x0)), h: Math.max(24, y1 - Math.max(0, y0)) }
+      }
+    }
+    const dataUrl = await renderPdfRegion(doc, block.page, rect, 2)
     const r = await call('saveDataUrl', { dataUrl, ext: '.jpg' }, 90000)
     if (r && r.rel) {
       block.imageRel = r.rel
@@ -2626,7 +3077,7 @@ export async function addDocBlockToMistake(docId, blockId, opts = {}) {
     return existing
   }
   const full = blockFullText(block)
-  const imageRel = await ensureBlockImage(doc, block)
+  const imageRel = block.photoRel || await ensureBlockImage(doc, block)
   const allowed = subjectList.value.map(s => s.name)
   const subj = resolveBlockSubject(doc, block, { text: full })
   const prog = (doc.progress || {})[blockId] || {}
@@ -2648,7 +3099,7 @@ export async function addDocBlockToMistake(docId, blockId, opts = {}) {
 }
 
 // ---------- 手动编辑内容块（标记后批量整理不再改动） ----------
-export function patchDocBlock(docId, blockId, patch, markManual = true) {
+export function patchDocBlock(docId, blockId, patch, markManual = true, immediate = false) {
   const doc = findDoc(docId); if (!doc) return false
   const block = (doc.blocks || []).find(b => b.id === blockId); if (!block) return false
   const prevType = block.type
@@ -2680,6 +3131,7 @@ export function patchDocBlock(docId, blockId, patch, markManual = true) {
     doc.stats = { ...(doc.stats || {}), questions: (doc.blocks || []).filter(b => b.type === 'question').length, knowledge: (doc.blocks || []).filter(b => b.type === 'knowledge').length }
   }
   block.updatedAt = localStamp()
+  if (immediate) return persistDocMeta(doc)
   scheduleSaveDoc(doc, 300)
   return true
 }
@@ -2737,6 +3189,12 @@ export async function reclassifyDocument(docId) {
 }
 
 // ---------- 增量整理：只处理未整理的新内容块；跳过已整理与用户手动改过的块 ----------
+function documentPictures(block, imageRel) {
+  const pictures = []
+  if (imageRel) pictures.push({ rel: imageRel, caption: '原题截图' })
+  if (block.photoRel && block.photoRel !== imageRel) pictures.push({ rel: block.photoRel, caption: '题目附图' })
+  return pictures
+}
 function buildDocNoteSnapshot(doc, block, info, imageRel, subject, contentType) {
   const now = localStamp()
   const note = {
@@ -2799,7 +3257,7 @@ export async function organizeDocBlocks(docId, blockIds = null, opts = {}) {
         // 刷题页「整理本题」再次执行：复用原笔记原地更新，不重复创建笔记
         note = existingNote
       } else {
-        const info = structuredDocFromText(full, imageRel ? [imageRel] : [], block.title || doc.title, { contentType, subject: subj })
+        const info = structuredDocFromText(full, documentPictures(block, imageRel), block.title || doc.title, { contentType, subject: subj })
         note = buildDocNoteSnapshot(doc, block, info, imageRel, subj, contentType)
         state.notes.unshift(note)
         try {
@@ -2996,7 +3454,7 @@ export async function organizeDocAsOneCard(docId, blockIds = null, opts = {}) {
       const contentType = block.type === 'knowledge' ? 'knowledge' : 'question'
       const subj = resolveBlockSubject(doc, block, { text: full })
       const imageRel = block.type === 'question' ? await ensureBlockImage(doc, block) : ''
-      const info = structuredDocFromText(full, imageRel ? [imageRel] : [], block.title || doc.title, { contentType, subject: subj })
+      const info = structuredDocFromText(full, documentPictures(block, imageRel), block.title || doc.title, { contentType, subject: subj })
       // 暂存已累加的大卡片内容；用同一篇合并笔记在内存里复用现有 AI 整理管线处理当前块，再把结果追加回大卡片。
       // 不新建逐题笔记，不额外占用 token，也不覆盖之前已整理（或用户手动编辑）的章节。
       const accumulatedDoc = combinedNote.doc
@@ -3075,8 +3533,9 @@ export function docOrganizePreview(doc, blockIds = null) {
   const ids = Array.isArray(blockIds) ? new Set(blockIds) : null
   const targets = all.filter(b => (!ids || ids.has(b.id)))
   let newCount = 0, organized = 0, manual = 0, empty = 0, tokens = 0
+  const activeNoteIds = new Set((state.notes || []).filter(n => n && !n.deletedAt).map(n => n.id))
   for (const b of targets) {
-    if (b.noteId && state.notes.some(n => n.id === b.noteId && !n.deletedAt)) { organized++; continue }
+    if (b.noteId && activeNoteIds.has(b.noteId)) { organized++; continue }
     if (b.manualEdit) { manual++; continue }
     const txt = blockFullText(b).trim()
     if (!txt) { empty++; continue }
@@ -3106,30 +3565,36 @@ const TASK_INSTRUCTION = {
 }
 const pendingAi = new Map()
 
-function buildAiMessages(task, note, selection, question, history, imageDataUrl = '') {
+function buildAiMessages(task, note, selection, question, history, images) {
   const sys = { role: 'system', content: '你是 StudyMoon 星月助手，一名严谨的中文学习助教。回答要准确、简洁、可直接整理进笔记，使用 Markdown；数学公式用 LaTeX 行内 $...$ 或块级 $$...$$；化学式与化学方程式用 mhchem，并写在数学公式内，例如 $\\ce{2H2 + O2 -> 2H2O}$、$\\ce{[Ni(CN)4]^{2-}}$；不要用代码块包裹公式、化学式或整段回答。' + (TASK_INSTRUCTION[task] || TASK_INSTRUCTION.followup) }
   const msgs = [sys]
   for (const m of (history || [])) {
     if (m.role === 'user' && m.text) msgs.push({ role: 'user', content: String(m.text).slice(0, 1200) })
     else if (m.role === 'assistant' && m.text && !m.pending) msgs.push({ role: 'assistant', content: String(m.text).slice(0, 1800) })
   }
+  // 兼容单张 dataURL 字符串或多张 { dataUrl } 数组；不截断正文/选中片段，长文由调用方分段处理
+  const imageList = (Array.isArray(images) ? images : images ? [images] : [])
+    .map(im => typeof im === 'string' ? im : (im && im.dataUrl) || '')
+    .filter(Boolean)
   const parts = []
   if (note) {
     const plain = sanitizePromptText(note.plain || '')
-    if (plain || !imageDataUrl) {
-      parts.push('【当前笔记】\n标题：' + (note.title || '未命名') + '\n学科：' + (note.subject || '未分类') + '\n标签：' + ((note.tags || []).join('、') || '无') + '\n正文：\n' + (plain || '（仅保留了题目截图，正文暂无识别文字）').slice(0, 6000))
+    if (plain) {
+      parts.push('【当前笔记】\n标题：' + (note.title || '未命名') + '\n学科：' + (note.subject || '未分类') + '\n标签：' + ((note.tags || []).join('、') || '无') + '\n正文：\n' + plain)
+    } else if (!imageList.length) {
+      parts.push('【当前笔记】\n标题：' + (note.title || '未命名') + '\n（仅保留了题目截图，正文暂无识别文字）')
     }
   }
-  if (selection) parts.push('【选中片段 / 题目】\n' + String(selection).slice(0, 2500))
+  if (selection) parts.push('【选中片段 / 题目】\n' + String(selection))
   if (question) parts.push('【我的问题】\n' + String(question).slice(0, 1200))
-  if (imageDataUrl) parts.push('【题目截图】\n' + (task === 'analyze' ? '请先准确识别截图中的题干、选项、公式与已知数据，再按任务要求完成原题解析。' : '请结合题目截图内容回答。'))
+  if (imageList.length) parts.push('【题目截图】\n' + (task === 'analyze' ? '请先准确识别截图中的题干、选项、公式与已知数据，再按任务要求完成原题解析。' : '请结合题目截图内容回答。'))
   if (!parts.length) parts.push('请回答：' + (TASK_LABEL[task] || '帮我整理学习内容'))
   if (task === 'summarize' && !question) parts.push('请按任务要求总结上面这篇笔记。')
-  if (imageDataUrl) {
+  if (imageList.length) {
     msgs.push({
       role: 'user', content: [
         { type: 'text', text: parts.join('\n\n') },
-        { type: 'image_url', image_url: { url: imageDataUrl } }
+        ...imageList.map(url => ({ type: 'image_url', image_url: { url } }))
       ]
     })
   } else {
@@ -3144,8 +3609,8 @@ function messageContentText(content) {
   return String(content || '')
 }
 
-function buildManualPrompt(task, note, selection, question, history, imageDataUrl = '') {
-  const msgs = buildAiMessages(task, note, selection, question, history, imageDataUrl)
+function buildManualPrompt(task, note, selection, question, history, images) {
+  const msgs = buildAiMessages(task, note, selection, question, history, images)
   const lines = []
   lines.push(messageContentText(msgs[0].content))
   const hist = (history || []).filter(m => m.text && !m.pending).slice(-4)
@@ -3153,7 +3618,9 @@ function buildManualPrompt(task, note, selection, question, history, imageDataUr
     lines.push('\n【最近对话】\n' + hist.map(m => (m.role === 'user' ? '我：' : '助手：') + String(m.text).slice(0, 500)).join('\n'))
   }
   lines.push('\n' + messageContentText(msgs[msgs.length - 1].content))
-  if (imageDataUrl) lines.push('\n（注：本次任务附带了题目截图，请直接识别图片内容作答。）')
+  const lastContent = msgs[msgs.length - 1].content
+  const imageCount = Array.isArray(lastContent) ? lastContent.filter(x => x && x.type === 'image_url').length : 0
+  if (imageCount) lines.push('\n（注：本次任务附带了 ' + imageCount + ' 张题目截图，请直接识别图片内容作答。）')
   lines.push('\n——\n请按以上要求用中文回答，公式使用 LaTeX，便于我直接粘贴回 StudyMoon 笔记。')
   return lines.join('\n')
 }
@@ -3186,6 +3653,9 @@ function handleAiStream(p) {
     if (p.text) msg.text = p.text
     msg.aborted = !!p.aborted
     if (msg.aborted) msg.notice = '已中断生成，保留了已输出的内容'
+    if (entry.sourceText && msg.text && msg.text.trim()) {
+      msg.meta.consistency = checkStudyConsistency(entry.sourceText, { analysis: msg.text, core: [], related: [], pitfalls: [], question: '', answer: '', cards: [], tags: [] })
+    }
     finishAi(p.requestId)
   } else if (p.kind === 'error') {
     msg.pending = false; msg.streaming = false
@@ -3205,39 +3675,469 @@ function aiThreadHistory(reuseUser) {
   return list.filter(m => m.role === 'user' || (m.role === 'assistant' && m.text && !m.pending)).slice(-6)
 }
 
+function refreshNoteDerived(note) {
+  const snap = snapshotNote(note)
+  note.plain = snap.plain
+  note.wordCount = snap.wordCount
+  note.preview = snap.preview
+}
+
+function dominantSubject(items) {
+  const counts = new Map()
+  for (const it of items || []) {
+    const s = String(it && it.subject || '').trim()
+    if (s) counts.set(s, (counts.get(s) || 0) + 1)
+  }
+  let best = ''
+  let max = 0
+  for (const [name, count] of counts) {
+    if (count > max) { best = name; max = count }
+  }
+  return best || '其他'
+}
+
+function localDateLabel() {
+  const stamp = localStamp()
+  return String(stamp || '').slice(0, 10)
+}
+
+function launchAssistantActionText(intent) {
+  return {
+    type: 'assistant-action',
+    intent: intent.type,
+    raw: intent.raw || '',
+    at: Date.now()
+  }
+}
+
+export async function runAssistantAction(action) {
+  if (!action || !action.type) return false
+  if (action.type === 'open-note') {
+    const ok = await focusNoteForAi(action.noteId)
+    if (!ok) toast('找不到这篇档案或笔记，可能已被删除', 'info')
+    return ok
+  }
+  if (action.type === 'open-doc') {
+    const focus = action.blockId || action.page ? { blockId: action.blockId || null, page: action.page || null } : null
+    const ok = openDocument(action.docId, focus)
+    if (!ok) toast('找不到这份资料，可能已被删除', 'info')
+    return ok
+  }
+  if (action.type === 'view') {
+    setView(action.view)
+    return true
+  }
+  return false
+}
+
+async function focusNoteForAi(noteId) {
+  const note = state.notes.find(n => n.id === noteId && !n.deletedAt)
+  if (!note) return false
+  try { await flushSave() } catch (e) {}
+  state.nav.view = 'notes'
+  state.nav.subject = ''
+  state.nav.folderId = ''
+  state.nav.tag = ''
+  state.nav.tagGroup = ''
+  state.nav.search = ''
+  state.nav.recent = false
+  if (state.currentId === noteId) state.docRevision++
+  else setCurrentNoteLocal(noteId)
+  return true
+}
+
+async function persistNoteToHost(note) {
+  const res = await call('saveNote', { note: snapshotNote(note) }, 30000)
+  if (res && res.ok === false) throw new Error(res.error || res.message || '保存笔记失败')
+  if (res && res.note && res.note.updatedAt) note.updatedAt = res.note.updatedAt
+  return note
+}
+
+async function executeCreateArchiveIntent(intent) {
+  const topics = Array.isArray(intent.topics) ? intent.topics.filter(Boolean) : []
+  if (!topics.length) {
+    const sug = collectArchiveSuggestions(state.documents)
+    let text = '### 想给哪类题建专题档案？\n请直接告诉我关键词，例如：\n- `帮我把我做过的「单缝、空气劈尖」单独整理成专题档案`\n- `把错题里的电磁感应整理成错题档案`'
+    if (sug && sug.doneCount) {
+      const top = (sug.chapters || []).slice(0, 4).map(c => `${c.name}（${c.count}）`).join('、')
+      text += `\n\n你目前已作答 ${sug.doneCount} 道题` + (top ? `，主要章节：${top}` : '') + '。'
+    }
+    return { text, actions: [], meta: { kind: 'create_archive', needTopic: true } }
+  }
+
+  let scope = intent.scope || 'auto'
+  let items = collectArchiveItems({ documents: state.documents, mistakes: state.mistakes, topics, scope })
+  if (scope === 'auto') {
+    const doneItems = collectArchiveItems({ documents: state.documents, mistakes: state.mistakes, topics, scope: 'done' })
+    if (doneItems.length) { items = doneItems; scope = 'done' }
+    else { items = collectArchiveItems({ documents: state.documents, mistakes: state.mistakes, topics, scope: 'all' }); scope = 'all' }
+  }
+  if (!items.length) {
+    const sug = collectArchiveSuggestions(state.documents)
+    let text = `### 没有找到可归档的题目\n没有找到包含「${topics.join('、')}」的${scopeLabelOf(scope)}。`
+    if (scope === 'done') text += '\n这次只检索了已作答记录；如果想把资料里还没做的同主题题也收进去，可以说“把所有单缝和空气劈尖的题目整理成档案”。'
+    else if (scope === 'wrong') text += '\n错题本和已作答错题里暂时没有命中；可以改成“把所有单缝、空气劈尖的题目整理成档案”。'
+    if (sug && sug.doneCount) text += `\n目前共作答 ${sug.doneCount} 道题，可以换个更短的关键词再试。`
+    return { text, actions: [], meta: { kind: 'create_archive', topics, items: 0 } }
+  }
+
+  const title = `专题档案｜${topics.join('、')}`.slice(0, 60)
+  const archiveKey = `archive:${topics.join(' ').toLowerCase()}`
+  const groups = groupArchiveItems(items, topics)
+  const dateLabel = localDateLabel()
+  const existing = state.notes.find(n => !n.deletedAt && n.archiveMeta && n.archiveMeta.key === archiveKey)
+  let note = existing || null
+  let updatedCount = 0
+  let created = false
+  try {
+    if (existing) {
+      try { await flushSave() } catch (e) {}
+      const oldKeys = new Set(Array.isArray(existing.archiveMeta.itemKeys) ? existing.archiveMeta.itemKeys : [])
+      const newItems = items.filter(it => !oldKeys.has(it.key))
+      if (newItems.length) {
+        const newGroups = groupArchiveItems(newItems, topics)
+        const supMd = buildArchiveNoteMarkdown({ title, topics, groups: newGroups, scope, dateLabel, supplement: true, supplementItems: newItems })
+        const nodes = richFromText(supMd, { autoChem: true })
+        if (!existing.doc || existing.doc.type !== 'doc') existing.doc = { type: 'doc', content: [] }
+        if (!Array.isArray(existing.doc.content)) existing.doc.content = []
+        existing.doc.content.push(...nodes)
+        refreshNoteDerived(existing)
+        existing.updatedAt = localStamp()
+        existing.tags = Array.from(new Set([...(existing.tags || []), '专题档案', ...topics]))
+        const mergedKeys = Array.from(new Set([...oldKeys, ...newItems.map(it => it.key)]))
+        existing.archiveMeta = {
+          ...existing.archiveMeta,
+          key: archiveKey,
+          topics,
+          scope,
+          itemKeys: mergedKeys,
+          count: mergedKeys.length,
+          updatedAt: existing.updatedAt
+        }
+        await persistNoteToHost(existing)
+        updatedCount = newItems.length
+      }
+    } else {
+      const md = buildArchiveNoteMarkdown({ title, topics, groups, scope, dateLabel })
+      const stamp = localStamp()
+      note = {
+        id: uid('n'),
+        title,
+        subject: dominantSubject(items),
+        folderId: null,
+        contentType: 'question',
+        tags: Array.from(new Set(['专题档案', ...topics])),
+        favorite: false,
+        createdAt: stamp,
+        updatedAt: stamp,
+        deletedAt: null,
+        doc: { type: 'doc', content: richFromText(md, { autoChem: true }) },
+        plain: '',
+        wordCount: 0,
+        preview: '',
+        source: '星月助手 · 专题档案',
+        archiveMeta: {
+          key: archiveKey,
+          topics,
+          scope,
+          itemKeys: items.map(it => it.key),
+          count: items.length,
+          createdAt: stamp,
+          updatedAt: stamp
+        }
+      }
+      refreshNoteDerived(note)
+      state.notes.unshift(note)
+      try {
+        await persistNoteToHost(note)
+        created = true
+      } catch (e) {
+        state.notes = state.notes.filter(x => x.id !== note.id)
+        throw e
+      }
+    }
+  } catch (e) {
+    throw new Error('保存专题档案失败：' + (e && e.message ? e.message : e))
+  }
+
+  await focusNoteForAi(note.id)
+
+  const text = buildArchiveReplyMarkdown({
+    title, topics, groups, scope, dateLabel,
+    existing: !!existing && !created,
+    updated: updatedCount,
+    created
+  })
+  const actions = [{ type: 'open-note', noteId: note.id, label: existing && !updatedCount ? '定位到档案' : '打开档案' }]
+  const seenDocs = new Set()
+  for (const it of items) {
+    if (!it.docId || seenDocs.has(it.docId) || actions.length >= 3) continue
+    seenDocs.add(it.docId)
+    const dt = String(it.docTitle || '').replace(/\s+/g, ' ').slice(0, 12)
+    actions.push({
+      type: 'open-doc',
+      docId: it.docId,
+      blockId: it.blockId || null,
+      page: it.page || null,
+      label: seenDocs.size === 1 && dt ? `查看来源：${dt}` : '查看来源资料'
+    })
+  }
+  return {
+    text,
+    actions,
+    meta: {
+      kind: 'create_archive',
+      noteId: note.id,
+      archiveKey,
+      topics,
+      scope,
+      items: items.length,
+      updated: updatedCount,
+      existing: !!existing && !created
+    }
+  }
+}
+
+function executeStatsIntent(intent) {
+  const topics = Array.isArray(intent.topics) ? intent.topics.filter(Boolean) : []
+  const stats = computeStudyStats({ documents: state.documents, mistakes: state.mistakes, topics, now: Date.now() })
+  const text = buildStudyStatsMarkdown(stats, topics, { focus: intent.focus || 'all' })
+  const actions = []
+  if (stats.mistakes.total > 0 || intent.focus === 'wrong') actions.push({ type: 'view', view: 'mistakes', label: '打开错题本' })
+  const firstDoc = (stats.matchedDocs || [])[0]
+  if (firstDoc) actions.push({ type: 'open-doc', docId: firstDoc.docId, blockId: firstDoc.blockId || null, page: firstDoc.page || null, label: '查看相关题目' })
+  return { text, actions, meta: { kind: 'stats', topics } }
+}
+
+async function executeReviewPlanIntent() {
+  const now = Date.now()
+  const dateLabel = localDateLabel()
+  const title = `今日复习清单｜${dateLabel}`
+  const plan = collectReviewPlan({ documents: state.documents, mistakes: state.mistakes, now, limit: 8 })
+  if (!plan.items.length) {
+    return {
+      text: '### 今天暂时没有需要复习的内容\n目前没有到期错题，也没有已作答的题目可回顾。可以先去做几道题，或导入新资料后再让我生成复习清单。',
+      actions: [{ type: 'view', view: 'mistakes', label: '打开错题本' }],
+      meta: { kind: 'review_plan', count: 0 }
+    }
+  }
+  const planKey = `review:${dateLabel}`
+  const existing = state.notes.find(n => !n.deletedAt && n.aiPlanKey === planKey)
+  let note = existing || null
+  if (existing) {
+    await focusNoteForAi(existing.id)
+  } else {
+    try {
+      const md = buildReviewPlanNoteMarkdown(plan, dateLabel)
+      const stamp = localStamp(now)
+      note = {
+        id: uid('n'),
+        title,
+        subject: plan.items[0].subject || '其他',
+        folderId: null,
+        contentType: 'knowledge',
+        tags: ['复习清单', '星月助手'],
+        favorite: false,
+        createdAt: stamp,
+        updatedAt: stamp,
+        deletedAt: null,
+        doc: { type: 'doc', content: richFromText(md, { autoChem: true }) },
+        plain: '',
+        wordCount: 0,
+        preview: '',
+        source: '星月助手 · 今日复习清单',
+        aiPlanKey: planKey,
+        planItemKeys: plan.items.map(it => it.key)
+      }
+      refreshNoteDerived(note)
+      state.notes.unshift(note)
+      try { await persistNoteToHost(note) } catch (e) {
+        state.notes = state.notes.filter(x => x.id !== note.id)
+        throw new Error('保存复习清单失败：' + (e && e.message ? e.message : e))
+      }
+    } catch (e) {
+      throw e
+    }
+    await focusNoteForAi(note.id)
+  }
+  const text = buildReviewPlanReplyMarkdown({ title, plan, existing: !!existing, dateLabel })
+  const actions = [
+    { type: 'open-note', noteId: note.id, label: existing ? '打开今日复习清单' : '打开复习清单' },
+    { type: 'view', view: 'review', label: '去复习错题' }
+  ]
+  return { text, actions, meta: { kind: 'review_plan', noteId: note.id, planKey, count: plan.items.length, existing: !!existing } }
+}
+
+async function executeOpenIntent(intent) {
+  const keywords = Array.isArray(intent.keywords) ? intent.keywords.filter(Boolean) : []
+  const target = intent.target || 'note'
+  let matches = findNotesForQuery(state.notes, keywords, { archiveOnly: target === 'archive' })
+  if (!matches.length) matches = findNotesForQuery(state.notes, keywords, { archiveOnly: false })
+  if (matches.length) {
+    const first = matches[0].note
+    const ok = await focusNoteForAi(first.id)
+    if (!ok) return { text: '### 没有打开成功\n目标笔记可能已被删除，请重新搜索。', actions: [], meta: { kind: 'open', found: false } }
+    let text = ''
+    if (!keywords.length) {
+      text = `### 已为你打开《${first.title || '未命名笔记'}》\n共找到 ${matches.length} 篇笔记，已打开最近更新的一篇。`
+    } else if (matches.length > 1) {
+      text = `### 已为你打开《${first.title || '未命名笔记'}》\n命中关键词「${keywords.join('、')}」，另外还有 ${matches.length - 1} 篇相关结果，可在下方切换：`
+    } else {
+      text = `### 已为你打开《${first.title || '未命名笔记'}》\n命中关键词「${keywords.join('、')}」。`
+    }
+    const actions = matches.slice(0, 4).map(m => ({
+      type: 'open-note',
+      noteId: m.note.id,
+      label: (m.note.id === first.id ? '已打开：' : '打开：') + String(m.note.title || '未命名笔记').slice(0, 14)
+    }))
+    return { text, actions, meta: { kind: 'open', found: true, noteId: first.id, count: matches.length } }
+  }
+
+  if (keywords.length) {
+    const docs = state.documents.filter(d => d && !d.deletedAt && keywords.some(k => matchTopic([d.title, d.filename, d.subject].filter(Boolean).join(' '), k)))
+    if (docs.length) {
+      const first = docs[0]
+      openDocument(first.id)
+      const actions = docs.slice(0, 3).map(d => ({
+        type: 'open-doc',
+        docId: d.id,
+        label: '打开资料：' + String(d.title || d.filename || '未命名').slice(0, 14)
+      }))
+      return {
+        text: `### 已为你打开资料《${first.title || first.filename || '未命名资料'}》\n没有找到同名笔记或专题档案，已在资料库中打开命中的资料。`,
+        actions,
+        meta: { kind: 'open', found: true, docId: first.id }
+      }
+    }
+  }
+
+  const archives = state.notes.filter(n => !n.deletedAt && n.archiveMeta).slice(0, 4)
+  const actions = archives.map(n => ({ type: 'open-note', noteId: n.id, label: '打开：' + String(n.title || '专题档案').slice(0, 14) }))
+  const label = keywords.length ? `「${keywords.join('、')}」` : ''
+  let text = `### 没有找到${label}相关的档案或笔记`
+  if (target === 'archive' && keywords.length) {
+    text += `\n可以让我先建一个，例如：\`帮我把我做过的「${keywords.join('、')}」单独整理成专题档案\`。`
+  } else {
+    text += '\n可以换个更短的关键词，或告诉我“帮我建一个……专题档案”。'
+  }
+  return { text, actions, meta: { kind: 'open', found: false } }
+}
+
+function executeOpenViewIntent(intent) {
+  const view = intent.view || 'mistakes'
+  setView(view)
+  let text = '### 已为你切换到错题本'
+  if (view === 'review') text = '### 已为你切换到复习页面'
+  else if (view === 'time') text = '### 已为你切换到学习时间视图'
+  else if (view === 'docs') text = '### 已为你切换到资料库'
+  else if (view === 'notes') text = '### 已为你切换到笔记页'
+  return { text, actions: [], meta: { kind: 'open_view', view } }
+}
+
+async function executeAssistantIntent(intent) {
+  if (!intent || !intent.type) return { text: '', actions: [], meta: {} }
+  if (intent.type === 'create_archive') return await executeCreateArchiveIntent(intent)
+  if (intent.type === 'stats') return executeStatsIntent(intent)
+  if (intent.type === 'review_plan') return await executeReviewPlanIntent()
+  if (intent.type === 'open') return await executeOpenIntent(intent)
+  if (intent.type === 'open_view') return executeOpenViewIntent(intent)
+  return { text: '', actions: [], meta: {} }
+}
+
+async function runAiAction(intent, question) {
+  if (state.aiChat.busy) { toast('助手正在回复，可先点击停止生成', 'info'); return }
+  const requestId = uid('req')
+  const now = Date.now()
+  const userMsg = { id: uid('msg'), role: 'user', text: question, at: now, task: 'followup', question, selection: '', userLabel: '', vision: false }
+  state.aiChat.thread.push(userMsg)
+  const asstMsg = reactive({
+    id: uid('msg'),
+    role: 'assistant',
+    task: 'followup',
+    question,
+    text: '',
+    at: now,
+    pending: true,
+    streaming: false,
+    error: '',
+    notice: '',
+    provider: '星月助手 · 本地操作',
+    model: '智能学习操作',
+    cost: '本地执行 · 不产生费用',
+    paid: false,
+    local: true,
+    engineLocal: true,
+    manual: false,
+    actionMode: true,
+    actions: [],
+    meta: { task: 'followup', question, selection: '', userLabel: '', vision: false, result: null },
+    prompt: '',
+    inserted: false,
+    aborted: false
+  })
+  state.aiChat.thread.push(asstMsg)
+  state.aiChat.busy = true
+  state.aiChat.aborting = false
+  state.aiChat.activeId = requestId
+  try {
+    const res = await executeAssistantIntent(intent)
+    asstMsg.pending = false
+    asstMsg.streaming = false
+    asstMsg.text = res.text || '操作已完成。'
+    asstMsg.actions = Array.isArray(res.actions) ? res.actions : []
+    asstMsg.meta.result = res.meta || null
+  } catch (e) {
+    asstMsg.pending = false
+    asstMsg.streaming = false
+    asstMsg.error = e && e.message ? e.message : '操作失败'
+    asstMsg.text = '这次操作没有完成，原有笔记和作答记录没有被改动。可以检查后重试。'
+  } finally {
+    finishAi(requestId)
+  }
+}
+
 export async function runAi(task, opts = {}) {
+  if (state.aiChat.busy) { toast('助手正在回复，可先点击停止生成', 'info'); return }
+  if (task === 'followup' && opts.question) {
+    let intent = parseAiIntent(opts.question)
+    if (!intent) {
+      const lastAsst = [...state.aiChat.thread].reverse().find(m => m.role === 'assistant')
+      const pendingResult = lastAsst && lastAsst.meta && lastAsst.meta.result
+      if (pendingResult && pendingResult.kind === 'create_archive' && pendingResult.needTopic && String(opts.question).trim().length <= 80) {
+        const topics = splitTopics(opts.question)
+        if (topics.length) intent = { type: 'create_archive', topics, scope: 'auto', raw: opts.question, fromFollowup: true }
+      }
+    }
+    if (intent) { await runAiAction(intent, opts.question); return }
+  }
   let note = noteForAi()
   let selection = cleanQuestionText(opts.selection != null ? opts.selection : (task === 'explain' ? selectedText() : ''))
   if (task === 'explain' && !selection.trim()) { toast('请先在笔记中选中要解释的文字', 'info'); return }
   if (!note && task !== 'followup') { toast('请先打开一篇笔记', 'info'); return }
   const question = opts.question || ''
-  let visionImage = ''
-  if (task === 'analyze' && note) {
+  // summarize / analyze / explain：有原题截图且配置视觉模型时，主动读取原图一起传给模型（即使已有正文/选中文字），modelKey 用 vision
+  let visionImages = []
+  if (note && hasVisionModel() && ['summarize', 'analyze', 'explain'].includes(task)) {
+    visionImages = await readVisionImages(note)
+  }
+  if (task === 'analyze' && note && !selection.trim()) {
     const live = state.notes.find(n => n.id === note.id) || null
-    if (!selection.trim()) {
-      let qText = noteQuestionText(live || note, '')
-      if (!qText.trim() && live) {
-        // OCR 文本丢空/仅占位语：先自动重新 OCR，恢复成功则按文本解析
-        const recovered = await recoverQuestionFromNote(live)
-        if (recovered) {
-          qText = recovered
-          if (live.id === state.currentId) { state.docRevision++; await saveNow() } else await persistNoteSilently(live)
-          note = noteForAi() || { ...note, plain: live.plain, doc: JSON.parse(JSON.stringify(live.doc)) }
-        }
+    let qText = noteQuestionText(live || note, '')
+    if (!qText.trim() && live) {
+      // OCR 文本丢空/仅占位语：先自动重新 OCR，恢复成功则按文本解析
+      const recovered = await recoverQuestionFromNote(live)
+      if (recovered) {
+        qText = recovered
+        if (live.id === state.currentId) { state.docRevision++; await saveNow() } else await persistNoteSilently(live)
+        note = noteForAi() || { ...note, plain: live.plain, doc: JSON.parse(JSON.stringify(live.doc)) }
       }
-      if (qText.trim()) selection = qText
-      else {
-        const rel = firstQuestionImage(live || note)
-        if (rel) {
-          if (!hasVisionModel()) {
-            toast('OCR 未识别到题目文字：请先点原题卡片上的「重新 OCR」或补全题干；也可在「设置 → AI 模型 → 任务模型分配 → 截图识题」配置支持图片的视觉模型后直接看图解析', 'info')
-            return
-          }
-          const dataUrl = await readAssetDataUrl(rel)
-          if (!dataUrl) { toast('题目截图读取失败，请重新截图或补全题干', 'error'); return }
-          visionImage = dataUrl
-          toast('OCR 文本缺失，正在用视觉模型直接解析题目截图…', 'info')
-        }
+    }
+    if (qText.trim()) selection = qText
+    else if (!visionImages.length) {
+      const rel = firstQuestionImage(live || note)
+      if (rel) {
+        toast('OCR 未识别到题目文字：请先点原题卡片上的「重新 OCR」或补全题干；也可在「设置 → AI 模型 → 任务模型分配 → 截图识题」配置支持图片的视觉模型后直接看图解析', 'info')
+        return
       }
     }
   }
@@ -3250,17 +4150,68 @@ export async function runAi(task, opts = {}) {
     id: uid('msg'), role: 'assistant', task, text: '', pending: true, manual: false, local: false,
     provider: '', model: '', prompt: '', error: '', notice: '', inserted: false, at: Date.now(),
     streaming: false, aborted: false, engineLocal: false, cost: '', costHint: '', paid: false,
-    meta: { task, selection, question, userLabel: opts.userLabel || '', vision: !!visionImage }
+    meta: { task, selection, question, userLabel: opts.userLabel || '', vision: visionImages.length > 0, consistency: null, chunks: 0 }
   })
   state.aiChat.thread.push(asstMsg)
   const requestId = uid('req')
   asstMsg.requestId = requestId
   state.aiChat.busy = true; state.aiChat.aborting = false; state.aiChat.activeId = requestId
-  pendingAi.set(requestId, { asstMsg, task, note, selection, question, visionImage })
-  const messages = buildAiMessages(task, note, selection, question, history, visionImage)
-  const prompt = buildManualPrompt(task, note, selection, question, history, visionImage)
+
+  // 长文分段：summarize 的 note.plain >6000，或 explain/analyze 输入 >2500 时，按 splitLongText 逐段无流式调用再汇总；不用前 N 字符截断
+  const plainText = note ? sanitizePromptText(note.plain || '') : ''
+  const sourceText = task === 'explain' ? selection : plainText
+  const longThreshold = task === 'summarize' ? 6000 : 2500
+  const chunks = (sourceText && sourceText.length > longThreshold) ? splitLongText(sourceText, longThreshold) : null
+  pendingAi.set(requestId, { asstMsg, task, note, selection, question, visionImages, sourceText })
+
+  if (chunks && chunks.length > 1) {
+    const modelKey = visionImages.length ? 'vision' : (TASK_MODEL_KEY[task] || 'chat')
+    const chunkTexts = []
+    let failed = ''
+    for (let i = 0; i < chunks.length; i++) {
+      const pseudoNote = (task === 'summarize' || task === 'analyze') ? { ...note, plain: chunks[i] } : note
+      const chunkSelection = task === 'explain' ? chunks[i] : selection
+      const messages = buildAiMessages(task, pseudoNote, chunkSelection, question, history, visionImages)
+      const prompt = buildManualPrompt(task, pseudoNote, chunkSelection, question, history, visionImages)
+      let res = null
+      try { res = await call('aiTaskAsync', { task: 'followup', mode: state.ai && state.ai.mode, modelKey, messages, prompt, requestId }, 180000) }
+      catch (e) { res = { ok: false, error: e && e.message ? e.message : String(e) } }
+      if (!res || !res.ok || res.manual || !res.text) {
+        failed = (res && res.error) || (res && res.manual ? '当前为复制桥接模式' : (res && res.offline ? '未检测到可用模型' : '分段调用未返回内容'))
+        break
+      }
+      chunkTexts.push(res.text)
+    }
+    asstMsg.pending = false; asstMsg.streaming = false
+    asstMsg.meta.chunks = chunks.length
+    if (failed) {
+      // 分段失败：明确报错，不伪造中间内容，原有笔记未被改动
+      asstMsg.error = failed
+      asstMsg.text = '分段处理未完成：' + failed + '。原有笔记未被改动，可缩短篇幅后重试。'
+      finishAi(requestId)
+      return
+    }
+    let mergedText = chunkTexts.join('\n\n---\n\n')
+    if (chunkTexts.length > 1) {
+      const mergeMessages = [
+        { role: 'system', content: TASK_INSTRUCTION[task] || TASK_INSTRUCTION.followup },
+        { role: 'user', content: '请把下面这些分段整理结果汇总为一篇连贯、不重复的 Markdown 回答，保留关键公式与结论，不要补充原文没有的事实：\n\n' + chunkTexts.join('\n\n---\n\n') }
+      ]
+      const mergeRes = await call('aiTaskAsync', { task: 'followup', mode: state.ai && state.ai.mode, modelKey, messages: mergeMessages, prompt: '', requestId }, 180000)
+        .catch(e => ({ ok: false, error: e && e.message ? e.message : String(e) }))
+      if (mergeRes && mergeRes.ok && mergeRes.text) mergedText = mergeRes.text
+    }
+    asstMsg.text = mergedText
+    asstMsg.meta.consistency = sourceText.trim() ? checkStudyConsistency(sourceText, { analysis: mergedText, core: [], related: [], pitfalls: [], question: '', answer: '', cards: [], tags: [] }) : { ok: true, score: 1, issues: [] }
+    asstMsg.meta.vision = visionImages.length > 0
+    finishAi(requestId)
+    return
+  }
+
+  const messages = buildAiMessages(task, note, selection, question, history, visionImages)
+  const prompt = buildManualPrompt(task, note, selection, question, history, visionImages)
   try {
-    const res = await call('aiChat', { requestId, task, modelKey: visionImage ? 'vision' : (TASK_MODEL_KEY[task] || 'chat'), messages, prompt, mode: state.ai.mode }, 30000)
+    const res = await call('aiChat', { requestId, task, modelKey: visionImages.length ? 'vision' : (TASK_MODEL_KEY[task] || 'chat'), messages, prompt, mode: state.ai.mode }, 30000)
     if (res && res.manual) {
       asstMsg.pending = false; asstMsg.manual = true; asstMsg.prompt = res.prompt || prompt
       asstMsg.provider = res.provider || '豆包工作（复制桥接）'; asstMsg.cost = '复制桥接 · 不产生费用'
@@ -3431,6 +4382,163 @@ export async function saveSettings(patch) {
   state.settings = { ...state.settings, ...patch }
   try { await call('saveSettings', { settings: state.settings }) } catch (e) {}
 }
+
+// ---------- 桌宠偏好 schema v1：默认 / 枚举 / 归一化（与宿主 PetPreferences 同口径） ----------
+export const PET_CONTENTS = [
+  { id: 'balance', label: '余额' },
+  { id: 'usage', label: '用量' },
+  { id: 'study', label: '学习' },
+  { id: 'message', label: '台词' }
+]
+const PET_SKIN_IDS = ['original', 'deepsea', 'sakura', 'mint', 'twilight', 'caramel', 'silver', 'ink', 'ember', 'jyn-anyejinjin', 'jyn-lanhainishang', 'jyn-bingjing', 'foxtail']
+// V11.10.0：旧自调 amber 皮肤迁移到 caramel；其余未知 id 回退 original
+const PET_SKIN_MIGRATIONS = { amber: 'caramel' }
+const PET_WHALE_MODES = ['wander', 'follow', 'still']
+const PET_POWER_IDS = ['auto', 'on', 'off']
+const PET_RING_STYLE_IDS = ['none', 'avatar', 'progress', 'level']
+const PET_THEME_IDS = ['auto', 'dark', 'light']
+const PET_LINE_SCENES = ['click', 'feed', 'idle', 'focus', 'sleep', 'wake', 'sit']
+const PET_LINE_MODES = ['shuffle', 'random']
+const PET_CONTENT_IDS = PET_CONTENTS.map(c => c.id)
+
+function petIsDict(v) { return v && typeof v === 'object' && !Array.isArray(v) }
+function petClampNum(v, min, max, dft) { const n = Number(v); return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : dft }
+function petBool(v, dft) { if (typeof v === 'boolean') return v; if (v === undefined || v === null) return dft; return String(v).toLowerCase() === 'true' }
+function petEnum(v, ids, dft) { if (typeof v !== 'string') return dft; const t = v.trim().toLowerCase(); return ids.includes(t) ? t : dft }
+function petSkinId(v) { if (typeof v !== 'string') return 'original'; let t = v.trim().toLowerCase(); t = PET_SKIN_MIGRATIONS[t] || t; return PET_SKIN_IDS.includes(t) ? t : 'original' }
+
+function normalizePetLines(raw) {
+  const src = petIsDict(raw) ? raw : {}
+  const custom = {}
+  const csrc = petIsDict(src.custom) ? src.custom : {}
+  for (const sc of PET_LINE_SCENES) {
+    const arr = Array.isArray(csrc[sc]) ? csrc[sc].filter(x => typeof x === 'string') : []
+    custom[sc] = arr.slice(0, 30).map(x => x.slice(0, 30))
+  }
+  return { enabled: petBool(src.enabled, true), mode: petEnum(src.mode, PET_LINE_MODES, 'shuffle'), custom }
+}
+
+/** 归一化 settings.pet：缺键补默认、非法枚举回退、类型校验、未知键保留；非 dict 输入回默认（不展开字符串）。 */
+export function normalizePet(raw) {
+  const src = petIsDict(raw) ? raw : {}
+  const out = { ...src }
+  out.version = Number.isFinite(Number(src.version)) ? Number(src.version) : 4
+  out.skin = petSkinId(src.skin)
+  out.bubbleOn = petBool(src.bubbleOn, false)
+  out.bubbleContent = petEnum(src.bubbleContent, PET_CONTENT_IDS, 'balance')
+  out.bubbleRefreshSec = Math.round((Number.isFinite(Number(src.bubbleRefreshSec)) && Number(src.bubbleRefreshSec) > 0) ? Math.min(300, Math.max(5, Number(src.bubbleRefreshSec))) : 15)
+  let items = Array.isArray(src.bubbleItems) ? src.bubbleItems.filter(x => PET_CONTENT_IDS.includes(x)) : []
+  items = [...new Set(items)]
+  if (!items.length) items = [out.bubbleContent]
+  out.bubbleItems = items
+  out.form = 'whale'
+  // whaleMode: wander 自由散步 / follow 跟随鼠标 / still 原地待着；与旧 roam 联动：still 时 roam=false，否则 roam=true
+  let whaleMode = petEnum(src.whaleMode, PET_WHALE_MODES, '')
+  if (!whaleMode) whaleMode = (src.roam === false) ? 'still' : 'wander'
+  out.whaleMode = whaleMode
+  out.roam = whaleMode !== 'still'
+  out.sysMonitor = petBool(src.sysMonitor, true)
+  let city = typeof src.weatherCity === 'string' ? src.weatherCity.trim() : ''
+  out.weatherCity = city ? city.slice(0, 24) : '哈尔滨'
+  out.scale = petClampNum(src.scale, 0.6, 1.6, 1.0)
+  out.opacity = Math.round(petClampNum(src.opacity, 0.3, 1.0, 1.0) * 20) / 20
+  out.alwaysOnTop = petBool(src.alwaysOnTop, true)
+  out.animations = petBool(src.animations, true)
+  out.passThrough = petBool(src.passThrough, false)
+  out.autoStart = petBool(src.autoStart, false)
+  out.x = (src.x == null || typeof src.x === 'number') ? src.x : null
+  out.y = (src.y == null || typeof src.y === 'number') ? src.y : null
+  out.lines = normalizePetLines(src.lines)
+  const scripts = petIsDict(src.scripts) ? src.scripts : {}
+  out.scripts = { enabled: petBool(scripts.enabled, true), theater: petBool(scripts.theater, true) }
+  out.pack = typeof src.pack === 'string' ? src.pack : ''
+  out.autoHide = petBool(src.autoHide, true)
+  out.powerSave = petEnum(src.powerSave, PET_POWER_IDS, 'auto')
+  out.ringStyle = petEnum(src.ringStyle, PET_RING_STYLE_IDS, 'avatar')
+  out.showLevelBadge = petBool(src.showLevelBadge, false)
+  out.theme = petEnum(src.theme, PET_THEME_IDS, 'auto')
+  return out
+}
+
+export async function savePetSettings(patch) {
+  const p = patch || {}
+  state.settings.pet = normalizePet({ ...(state.settings.pet || {}), ...p })
+  try {
+    const res = await call('petApplyPatch', { patch: p })
+    if (res && res.ok) {
+      state.settings.pet = normalizePet({ ...(state.settings.pet || {}), ...(res.pet || {}) })
+      return res
+    }
+    throw new Error((res && res.error) || 'petApplyPatch 未生效')
+  } catch (e) {
+    // 回退旧路径：浅合并后整包 saveSettings（兼容未实现新 RPC 的宿主）
+    try { await call('saveSettings', { settings: state.settings }) } catch (e2) {}
+    return { ok: false, error: (e && e.message) || String(e) }
+  }
+}
+
+// ---------- 桌宠 RPC 薄封装（契约见 pet-ui §4.2；运行态宿主权威，前端只读回显） ----------
+export async function petApplyPatch(patch) {
+  const res = await call('petApplyPatch', { patch: patch || {} })
+  if (res && res.ok) state.settings.pet = normalizePet({ ...(state.settings.pet || {}), ...(res.pet || {}) })
+  return res
+}
+export async function petResetPetDefaults() {
+  const res = await call('petResetDefaults', {})
+  if (res && res.ok) state.settings.pet = normalizePet(res.pet || {})
+  return res
+}
+export async function petGetState() {
+  const res = await call('petGetState', {})
+  if (res && res.ok) state.petRuntime = { ...(state.petRuntime || {}), ...res }
+  return res
+}
+export async function petAction(action, variant) {
+  const params = { action }
+  if (variant != null) params.variant = variant
+  const res = await call('petAction', params)
+  if (res && res.ok) state.petRuntime = { ...(state.petRuntime || {}), ...res }
+  return res
+}
+export async function petFeed() {
+  const res = await call('petFeed', {})
+  if (res && res.ok) state.petRuntime = { ...(state.petRuntime || {}), ...res }
+  return res
+}
+export async function petSleep() {
+  const res = await call('petSleep', {})
+  if (res && res.ok) state.petRuntime = { ...(state.petRuntime || {}), ...res }
+  return res
+}
+export async function petFocus(op, minutes, countToStudy) {
+  const params = { op }
+  if (minutes != null) params.minutes = minutes
+  if (countToStudy != null) params.countToStudy = countToStudy
+  const res = await call('petFocus', params)
+  if (res && res.ok) state.petRuntime = { ...(state.petRuntime || {}), focus: res.focus || (state.petRuntime && state.petRuntime.focus) }
+  return res
+}
+export async function petLedger() {
+  const res = await call('petLedger', {})
+  if (res && res.ok) state.petLedger = res
+  return res
+}
+export async function petListPacks() {
+  const res = await call('petListPacks', {})
+  if (res && res.ok) state.petPacks = Array.isArray(res.packs) ? res.packs : []
+  return res
+}
+export async function petImportPack(payload) { return await call('petImportPack', payload || {}) }
+export async function petRemovePack(id) { return await call('petRemovePack', { id }) }
+export async function petSetPack(id) {
+  const res = await call('petSetPack', { id })
+  if (res && res.ok && res.pet) state.settings.pet = normalizePet({ ...(state.settings.pet || {}), ...(res.pet || {}) })
+  return res
+}
+export async function petGetPackPreview(id) { return await call('petGetPackPreview', { id }) }
+export async function petGetLines() { return await call('petGetLines', {}) }
+export async function petSetLines(lines) { return await call('petSetLines', { lines }) }
+export async function petTriggerLine(scene) { return await call('petTriggerLine', { scene }) }
 export async function saveShortcuts(shortcuts) {
   try {
     const res = await call('setShortcuts', { shortcuts })
@@ -3457,7 +4565,8 @@ export async function saveAiConfig(cfg, opts = {}) {
 export function openOnboarding(step = 0) {
   state.onboarding.tour = false
   state.onboarding.tourStep = 0
-  state.onboarding.step = Math.max(0, Math.min(3, Number(step) || 0))
+  // V11.5：向导共 6 步（0–5），与 OnboardingWizard.vue 的 step setter 口径一致；原 Math.min(3) 会把 4/5 步压回 3
+  state.onboarding.step = Math.max(0, Math.min(5, Number(step) || 0))
   state.onboarding.open = true
 }
 export async function finishOnboarding(opts = {}) {
@@ -3581,6 +4690,81 @@ export async function exportPdf() {
   catch (e) { toast('导出 PDF 失败：' + (e.message || e), 'error') }
   document.body.classList.remove('print-mode')
 }
+
+// ---------- 单条笔记结构回填（noteBackfill） ----------
+export async function backfillCurrentNote() {
+  const n = current.value
+  if (!n || n.deletedAt) { toast('请先打开一篇未删除的笔记', 'info'); return }
+  if (state.backfill.busy) return
+  state.backfill = { open: true, busy: true, noteId: n.id, proposed: null, issues: [], warnings: [], validFields: [], missingFields: [], summary: '', completeness: 0, error: '', empty: false }
+  try {
+    const res = await call('noteBackfill', { noteId: n.id }, 30000)
+    if (!res || res.ok === false) { state.backfill.error = (res && res.error) || '回填失败，宿主未返回有效结果'; return }
+    const proposed = res.note || null
+    const v = res.validation || {}
+    const issues = Array.isArray(v.issues) ? v.issues : []
+    const warnings = Array.isArray(v.warnings) ? v.warnings : []
+    const validFields = Array.isArray(v.validFields) ? v.validFields : []
+    const missingFields = Array.isArray(v.missingFields) ? v.missingFields : []
+    const alreadyComplete = !!(n.title && n.subject && n.subject !== '其他') && !issues.length
+    state.backfill = {
+      open: true, busy: false, noteId: n.id, proposed,
+      issues, warnings, validFields, missingFields,
+      summary: v.summary || (alreadyComplete ? '当前笔记结构完整，无需回填' : ''),
+      completeness: Number(v.completeness) || 0,
+      error: '', empty: alreadyComplete
+    }
+  } catch (e) {
+    state.backfill.busy = false
+    state.backfill.error = '回填失败：' + (e && e.message ? e.message : e)
+  }
+}
+export function closeBackfill() { if (!state.backfill.busy) state.backfill.open = false }
+export async function applyBackfill() {
+  const n = current.value
+  const bf = state.backfill
+  if (!n || !bf.proposed || bf.busy) return
+  const p = bf.proposed
+  const manual = n.manualFields && typeof n.manualFields === 'object' ? n.manualFields : {}
+  const patch = {}
+  if (!manual.title && !String(n.title || '').trim() && String(p.title || '').trim()) patch.title = String(p.title).trim().slice(0, 100)
+  if (!manual.subject && (!n.subject || n.subject === '其他') && String(p.subject || '').trim() && p.subject !== '其他') patch.subject = String(p.subject).trim()
+  const proposedTags = Array.isArray(p.knowledge_points) ? p.knowledge_points.map(String).filter(Boolean).slice(0, 8) : []
+  if (!manual.tags && !(n.tags || []).length && proposedTags.length) patch.tags = proposedTags
+  if (!Object.keys(patch).length) { toast('没有需要回填的缺失字段（手动填写的内容已保留）', 'info'); closeBackfill(); return }
+  updateCurrentMeta(patch, true)
+  await flushSave()
+  state.backfill.open = false
+  toast(`已回填：${Object.keys(patch).join('、')}`, 'success')
+}
+
+// ---------- 导入失败条目级报告 ----------
+export function showImportReport(items, title = '导入失败') {
+  const rows = (items || []).filter(i => i && i.error).map(i => ({ name: i.name || i.rel || '未命名文件', error: String(i.error || '未知错误') }))
+  state.importReport = { open: rows.length > 0, title, items: rows }
+}
+export function closeImportReport() { state.importReport.open = false }
+
+// ---------- 另存为纯文本（saveTextFile） ----------
+export async function exportCurrentPlainText() {
+  const n = current.value
+  if (!n) { toast('没有可导出的笔记', 'info'); return }
+  await flushSave()
+  const head = [
+    n.title || '未命名笔记',
+    n.subject && n.subject !== '其他' ? '学科：' + n.subject : '',
+    (n.tags || []).length ? '标签：' + n.tags.join(' / ') : ''
+  ].filter(Boolean).join('\n')
+  const plain = plainFromDoc(n.doc) || n.plain || ''
+  const content = head + '\n\n' + plain
+  const safe = String(n.title || '笔记').replace(/[\\/:*?"<>|]/g, '_').trim() || '笔记'
+  const name = safe + '.txt'
+  try {
+    const res = await call('saveTextFile', { defaultName: name, content }, 60000)
+    if (res && res.ok) toast('已另存为纯文本：' + (res.path || name), 'success')
+    else if (!res || !res.canceled) toast((res && res.error) || '纯文本导出失败', 'error')
+  } catch (e) { toast('纯文本导出失败：' + (e.message || e), 'error') }
+}
 export async function loadHistory() {
   const n = current.value; if (!n) return
   await flushSave()
@@ -3619,7 +4803,7 @@ export function openCanvas(opts = {}) {
   state.modals.canvas = { pages: JSON.parse(JSON.stringify(opts.pages || [])), background: opts.background || null, mode: opts.mode || 'handwriting', title: opts.title || '手写画板', onSave: opts.onSave || null, pageSize: opts.pageSize || null, initialTool: opts.initialTool || 'pen', mini: !!opts.mini, origin: opts.origin || '', meta: opts.meta || null }
 }
 export function openCanvasMini(opts = {}) {
-  if (!opts.onSave) return openCanvas({ ...opts, mini: true, onSave: (pages) => saveCanvasDraftAsNote(pages, opts.title || '画板小窗') })
+  if (!opts.onSave) return openCanvas({ ...opts, mini: true, onSave: (pages, title) => saveCanvasDraftAsNote(pages, title || opts.title || '画板小窗') })
   openCanvas({ ...opts, mini: true })
 }
 /** 画板小窗独立保存：自动建一篇带手写块的新笔记，避免关闭后笔迹丢失 */
@@ -3653,7 +4837,7 @@ export function openMistakeCanvas(m, mini = false) {
     title: '错题批注 · ' + (m.title || '未命名'), origin: mini ? 'mistake-mini' : 'mistake',
     onSave: async (pages) => {
       const live = state.mistakes.find(x => x.id === m.id)
-      if (!live) return
+      if (!live) { toast('找不到对应错题，画板已保留，可先导出', 'error'); return false }
       const prevPages = JSON.parse(JSON.stringify(live.annotationPages || []))
       const prevUpdatedAt = live.updatedAt
       live.annotationPages = JSON.parse(JSON.stringify(pages))
@@ -3666,6 +4850,7 @@ export function openMistakeCanvas(m, mini = false) {
         live.annotationPages = prevPages
         live.updatedAt = prevUpdatedAt
         toast('保存批注失败：' + (e && e.message ? e.message : e), 'error')
+        return false
       }
     }
   })
@@ -3692,18 +4877,20 @@ export function toggleStudyMini(collapsed = false) {
 export function openTimeView() { state.nav.view = 'time' }
 export function closeCanvas() { state.modals.canvas = null }
 export function openNewCanvas() {
+  const noteId = current.value && current.value.id
   const bgImage = current.value ? prefillMistakeFromNote(current.value).image : ''
   openCanvas({
     pages: [], mode: bgImage ? 'annotation' : 'handwriting', title: bgImage ? '题目批注' : '手写画板', background: bgImage || null,
-    onSave: (pages) => {
-      const node = { type: 'handwritingBlock', attrs: { pages, title: '手写推导' } }
-      if (editorApi && editorApi.appendNodes) { editorApi.appendNodes([node]); toast('手写内容已嵌入当前笔记', 'success') }
-      else toast('已保存手写内容，请先打开一篇笔记再插入', 'info')
+    onSave: (pages, title = '手写推导') => {
+      const node = { type: 'handwritingBlock', attrs: { pages, title } }
+      if (noteId && current.value?.id === noteId && !isTrashed.value && editorApi?.appendNodes && editorApi.appendNodes([node]) !== false) {
+        toast('手写内容已嵌入当前笔记', 'success')
+        return true
+      }
+      return saveCanvasDraftAsNote(pages, title)
     }
   })
 }
-export function openQuickCanvasForCard(opts) { openCanvas(opts) }
-
 // ---------- command palette / global search ----------
 export async function searchNotes(query) {
   const q = (query || '').trim()
@@ -3719,5 +4906,4 @@ export async function searchNotes(query) {
   }))
 }
 
-export function getDueReminderText() { return reminderMessage(state.mistakes, Date.now()) }
 export { SUBJECTS }

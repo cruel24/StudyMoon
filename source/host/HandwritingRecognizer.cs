@@ -347,12 +347,18 @@ static class HandwritingRecognizer
             {
                 foreach (object lc in (List<object>)ext["latexCandidates"])
                 {
-                    Dictionary<string, object> lm = MiniJson.Obj(lc); if (lm != null) latexCandidates.Add(lm);
+                    Dictionary<string, object> lm = MiniJson.Obj(lc);
+                    if (lm != null)
+                    {
+                        if (policy.NormalizeLatex && lm.ContainsKey("latex")) lm["latex"] = FormulaNormalizer.Normalize(Convert.ToString(lm["latex"], CultureInfo.InvariantCulture));
+                        latexCandidates.Add(lm);
+                    }
                 }
             }
             if (ext.ContainsKey("latex") && ext["latex"] is string && ((string)ext["latex"]).Trim().Length > 0)
             {
                 bool exists = false; string lx = ((string)ext["latex"]).Trim();
+                if (policy.NormalizeLatex) lx = FormulaNormalizer.Normalize(lx);
                 foreach (object lc in latexCandidates) { Dictionary<string, object> lm = MiniJson.Obj(lc); if (lm != null && lm.ContainsKey("latex") && Convert.ToString(lm["latex"]) == lx) exists = true; }
                 if (!exists) { Dictionary<string, object> lm = new Dictionary<string, object>(); lm["original"] = text; lm["latex"] = lx; lm["score"] = Math.Round(Math.Min(0.98, rawConf), 3); lm["kind"] = "formula"; lm["source"] = "external"; lm["needsConfirm"] = rawConf < 0.85; latexCandidates.Insert(0, lm); }
             }
@@ -419,6 +425,7 @@ static class HandwritingRecognizer
                         string orig = sm.ContainsKey("original") ? Convert.ToString(sm["original"], CultureInfo.InvariantCulture) : "";
                         string lx = sm.ContainsKey("latex") ? Convert.ToString(sm["latex"], CultureInfo.InvariantCulture) : "";
                         if (string.IsNullOrWhiteSpace(lx)) continue;
+                        if (policy.NormalizeLatex) lx = FormulaNormalizer.Normalize(lx);
                         Dictionary<string, object> lm = new Dictionary<string, object>();
                         lm["original"] = orig; lm["latex"] = lx;
                         lm["score"] = sm.ContainsKey("score") ? sm["score"] : 0.8;
@@ -482,6 +489,7 @@ static class HandwritingRecognizer
         res["needsReview"] = decision != "show";
         res["engine"] = engine; res["engineLabel"] = engineLabel; res["externalUsed"] = ext != null;
         res["fallbackUsed"] = ext == null; res["mode"] = policy.Mode; res["modeLabel"] = policy.ModeLabel;
+        res["globalFormula"] = policy.GlobalFormula; res["normalizeLatex"] = policy.NormalizeLatex;
         res["fusion"] = fusion; res["chem"] = chem;
         res["features"] = new Dictionary<string, object> {
             {"strokeCount", (long)strokeCount}, {"pointCount", (long)pointCount}, {"pressureAvailable", pressureAvailable},

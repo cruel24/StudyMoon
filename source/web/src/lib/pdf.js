@@ -5,7 +5,10 @@ function strBytes(s) {
   return out
 }
 function dataUrlToBytes(dataUrl) {
-  const b64 = dataUrl.slice(dataUrl.indexOf(',') + 1)
+  if (!dataUrl || typeof dataUrl !== 'string') throw new Error('图片数据为空')
+  const comma = dataUrl.indexOf(',')
+  const b64 = comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl
+  if (!/^[A-Za-z0-9+/=\s]*$/.test(b64)) throw new Error('图片 base64 数据格式不正确')
   const bin = atob(b64)
   const out = new Uint8Array(bin.length)
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i)
@@ -66,7 +69,7 @@ export function jpegPagesToPdfBase64(images) {
     pushStr(`<< /Length ${content.length} >>\nstream\n${content}\nendstream`)
     endObj()
 
-    const jpeg = dataUrlToBytes(img.dataUrl)
+    const jpeg = img.bytes || dataUrlToBytes(img.dataUrl)
     beginObj(imgNum)
     pushStr(`<< /Type /XObject /Subtype /Image /Width ${iw} /Height ${ih} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpeg.length} >>\nstream\n`)
     push(jpeg)

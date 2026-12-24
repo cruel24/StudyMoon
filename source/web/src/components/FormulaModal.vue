@@ -2,7 +2,7 @@
   <Teleport to="body">
     <Transition name="modal">
       <div v-if="modal" class="modal-mask" @mousedown.self="closeFormulaModal">
-        <div class="modal formula-modal" @keydown.esc="closeFormulaModal" @keydown.ctrl.enter.prevent="save">
+        <div ref="panelRef" class="modal formula-modal" role="dialog" aria-modal="true" aria-label="公式编辑" @keydown.esc="closeFormulaModal" @keydown.ctrl.enter.prevent="save">
           <div class="modal-head">
             <div>
               <h3><Sigma :size="17" /> {{ modal.title }}</h3>
@@ -61,10 +61,15 @@
 </template>
 
 <script setup>
-import { ref, computed, watch, nextTick } from 'vue'
+import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { Sigma, X, TextCursorInput, SquareFunction, Sparkles, Eye, Check } from 'lucide-vue-next'
 import { state, closeFormulaModal } from '../store.js'
 import { renderTex, FORMULA_TEMPLATES } from '../lib/tex.js'
+
+const panelRef = ref(null)
+let lastActive = null
+const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+function focusableIn(el) { return [...(el ? el.querySelectorAll(FOCUSABLE) : [])].filter(x => x.offsetParent !== null) }
 
 const modal = computed(() => state.modals.formula)
 const draft = ref('')
@@ -89,6 +94,26 @@ watch(modal, async (m) => {
   syncPreview()
   if (m) { await nextTick(); if (inputEl.value) { inputEl.value.focus(); inputEl.value.setSelectionRange(draft.value.length, draft.value.length) } }
 })
+watch(modal, (m) => {
+  if (m) { lastActive = document.activeElement }
+  else { const el = lastActive; lastActive = null; if (el && typeof el.focus === 'function') { try { el.focus() } catch (e) {} } }
+})
+// 窗口级 Esc 监听：面板本身不可聚焦，仅靠面板 @keydown.esc 在焦点落在外部按钮时收不到事件
+function onKey(e) {
+  if (!modal.value) return
+  if (e.isComposing) return
+  if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); closeFormulaModal() }
+  else if (e.key === 'Tab') {
+    const list = focusableIn(panelRef.value)
+    if (!list.length) { e.preventDefault(); return }
+    e.preventDefault()
+    const idx = list.indexOf(document.activeElement)
+    const next = e.shiftKey ? (idx <= 0 ? list.length - 1 : idx - 1) : (idx < 0 || idx === list.length - 1 ? 0 : idx + 1)
+    list[next].focus()
+  }
+}
+onMounted(() => window.addEventListener('keydown', onKey, true))
+onBeforeUnmount(() => window.removeEventListener('keydown', onKey, true))
 function syncPreview() { previewHtml.value = renderTex(draft.value || '', true) }
 function insert(text) {
   const el = inputEl.value

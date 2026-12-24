@@ -143,12 +143,7 @@ static class WebCore
     {
         Uri uri;
         if (!UrlPolicy.TrySafeExternalUrl(url, out uri)) return;
-        try
-        {
-            ProcessStartInfo psi = new ProcessStartInfo(uri.AbsoluteUri);
-            psi.UseShellExecute = true;
-            Process.Start(psi);
-        }
+        try { using (Process p = Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true })) { } }
         catch { }
     }
 
@@ -163,8 +158,7 @@ static class WebCore
             if (File.Exists(link)) File.Delete(link);
             ProcessStartInfo psi = new ProcessStartInfo("cmd.exe", "/c mklink /J \"" + link + "\" \"" + store.AssetsDir + "\"");
             psi.CreateNoWindow = true; psi.UseShellExecute = false; psi.WindowStyle = ProcessWindowStyle.Hidden;
-            Process p = Process.Start(psi);
-            if (p != null) p.WaitForExit(4000);
+            using (Process p = Process.Start(psi)) { if (p != null) p.WaitForExit(4000); }
         }
         catch { }
     }
@@ -187,13 +181,14 @@ static class WebCore
     {
         try
         {
-            if (web == null || web.CoreWebView2 == null) return;
+            // 通道已断（控件释放 / CoreWebView2 为空）时直接返回，避免触碰已释放对象抛二次异常。
+            if (web == null || web.IsDisposed || web.CoreWebView2 == null) return;
             Dictionary<string, object> msg = new Dictionary<string, object>();
             msg["id"] = id;
             if (!string.IsNullOrEmpty(error)) msg["error"] = error; else msg["result"] = result;
             web.CoreWebView2.PostWebMessageAsJson(MiniJson.Write(msg));
         }
-        catch { }
+        catch (Exception ex) { System.Diagnostics.Debug.WriteLine("SendResult 回包失败（通道可能已断）: " + ex.Message); }
     }
 
     public static void SendEvent(WebView2 web, string name, object payload)

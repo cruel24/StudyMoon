@@ -175,7 +175,8 @@ function skip() { finish() }
 
 function onKey(e) {
   if (!state.onboarding.tour) return
-  if (e.key === 'Escape') { e.preventDefault(); skip() }
+  if (e.isComposing) return
+  if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); skip() }
   else if (e.key === 'ArrowRight') { e.preventDefault(); next() }
   else if (e.key === 'ArrowLeft') { e.preventDefault(); prev() }
 }
@@ -184,14 +185,14 @@ function bindWindow() {
   bound = true
   window.addEventListener('resize', onResize)
   window.addEventListener('scroll', onScroll, true)
-  window.addEventListener('keydown', onKey)
+  window.addEventListener('keydown', onKey, true)
 }
 function unbindWindow() {
   if (!bound) return
   bound = false
   window.removeEventListener('resize', onResize)
   window.removeEventListener('scroll', onScroll, true)
-  window.removeEventListener('keydown', onKey)
+  window.removeEventListener('keydown', onKey, true)
   if (measureTimer) { clearTimeout(measureTimer); measureTimer = 0 }
 }
 function onResize() { scheduleMeasure(40) }

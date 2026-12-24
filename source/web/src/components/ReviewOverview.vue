@@ -209,7 +209,7 @@ function resumeSession() {
   if (!alive.length) { clearPersistedSession(); return }
   let idx = Math.min(s.index, alive.length - 1)
   state.modals.review = {
-    queueIds: alive, index: idx, revealed: false, results: Array.isArray(s.results) ? s.results : [], mode: s.mode || 'due', scope: s.scope || s.mode || 'due',
+    queueIds: alive, index: idx, revealed: !!s.revealed, results: Array.isArray(s.results) ? s.results : [], mode: s.mode || 'due', scope: s.scope || s.mode || 'due',
     startedAt: s.startedAt || Date.now(), plan: s.plan || null, requeues: s.requeues || {}, relearnCount: s.relearnCount || {}, responseStartAt: Date.now(), resumed: true
   }
   state.nav.view = 'review'

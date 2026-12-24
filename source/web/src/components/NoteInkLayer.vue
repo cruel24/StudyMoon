@@ -480,6 +480,7 @@ watch(() => state.ui.mode, () => { nextTick(() => { scheduleResize(); queueBarPo
 
 function onInkKey(e) {
   if (!state.noteInk.active) return
+  if (e.isComposing) return
   if (e.key === 'Escape') {
     e.preventDefault()
     if (e.stopImmediatePropagation) e.stopImmediatePropagation(); else e.stopPropagation()

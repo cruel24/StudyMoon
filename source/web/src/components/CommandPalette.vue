@@ -74,6 +74,7 @@ const query = ref('')
 const results = ref([])
 const loading = ref(false)
 const activeIndex = ref(0)
+let lastActive = null
 let searchSeq = 0
 let timer = null
 
@@ -123,8 +124,12 @@ watch(flat, () => { if (activeIndex.value >= flat.value.length) activeIndex.valu
 
 watch(open, (v) => {
   if (v) {
+    lastActive = document.activeElement
     query.value = ''; results.value = []; loading.value = false; activeIndex.value = 0
     nextTick(() => { if (inputRef.value) inputRef.value.focus() })
+  } else {
+    const el = lastActive; lastActive = null
+    if (el && typeof el.focus === 'function') { try { el.focus() } catch (e) {} }
   }
 })
 

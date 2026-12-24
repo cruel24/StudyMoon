@@ -9,6 +9,7 @@
       <span v-if="badge" class="sc-badge">{{ badge }}</span>
       <span v-if="cardScale !== 1" class="sc-badge scale-badge" title="卡片已单独缩放">{{ Math.round(cardScale * 100) }}%</span>
       <div class="sc-actions">
+        <button v-if="kind === 'question'" class="sc-act ai" title="用所选 AI 提问或解题" @mousedown.prevent.stop @click.stop="askQuestion()"><Bot :size="13" /><span>问 AI</span></button>
         <button v-if="kind === 'question'" class="sc-act ai" title="让星月助手解析这道题" @mousedown.prevent.stop @click.stop="askAi"><Sparkles :size="13" /><span>解析</span></button>
         <button v-if="kind === 'question' && images.length" class="sc-act" :disabled="ocrBusy" title="重新 OCR 识别题目截图并替换题目文字（OCR 文本丢失时使用）" @mousedown.prevent.stop @click.stop="reocrQuestion"><RefreshCw :size="13" :class="{ spin: ocrBusy }" /></button>
         <button v-if="kind === 'question' || kind === 'quiz'" class="sc-act" title="加入错题本" @mousedown.prevent.stop @click.stop="addMistake"><NotebookPen :size="14" /></button>
@@ -90,12 +91,21 @@
 
     <div v-if="titleHasMath" class="sc-title-preview" data-testid="sc-title-preview"><span>标题预览</span><MathText :text="titleDraft" :break-lines="false" /></div>
     <div v-if="!collapsed" class="sc-body-wrap">
-      <div v-if="images.length" class="sc-images" :class="{ single: images.length === 1 }">
+      <div v-if="candidate" class="sc-images single">
+        <figure class="sc-image">
+          <img :src="assetUrl(candidate)" alt="待核对题图" @click.stop="openImagePreview({title:'核对题图',images:[{rel:candidate,caption:'同一秒生成的图片'}],index:0})"/>
+          <figcaption><span>与笔记同一秒生成，请核对后关联</span>
+            <button v-if="editor.isEditable" style="width:auto;padding:0 8px" @mousedown.prevent.stop @click.stop="acceptCandidate">确认关联</button>
+          </figcaption>
+        </figure>
+      </div>
+      <div v-if="images.length" class="sc-images"  :class="{ single: images.length === 1 }">
         <figure v-for="(img, i) in images" :key="i" class="sc-image">
           <img :src="assetUrl(img.rel)" :alt="img.caption || '题目截图'" draggable="false" title="点击预览原图 / 手写批注，或直接送入画板小窗" @click.stop="previewImage(i)" />
           <span class="sc-img-hint" @mousedown.prevent.stop @click.stop="previewImage(i)"><ZoomIn :size="11" />预览 / 批注</span>
           <figcaption>
             <span>{{ img.caption || '题目截图' }}</span>
+            <button v-if="kind === 'question'" title="带这张图片问 AI" @mousedown.prevent.stop @click.stop="askQuestion(img.rel)"><Bot :size="13" /></button>
             <button v-if="editor.isEditable" title="移除图片" @mousedown.prevent.stop @click.stop="removeImage(i)"><X :size="12" /></button>
           </figcaption>
         </figure>
@@ -143,6 +153,7 @@ import MathText from './MathText.vue'
 import { containsMathSyntax } from '../lib/mathtext.js'
 import { imeBlur } from '../lib/ime.js'
 import { assetUrl, call } from '../lib/bridge.js'
+import { askAboutQuestion } from '../lib/photo.js'
 import { richFromText, normalizeDocDeep, cleanQuestionText } from '../lib/doc.js'
 import { isManagedTabKind, tabFormatOf, defaultTabPrompt, defaultTabTitle, isRenamedBuiltinTab, AI_TAB_FORMATS } from '../lib/aiStudy.js'
 import { groupCardsInEditor, detachCardFromGroup, moveCardInEditor, moveGroupInEditor, listCardsInDoc } from '../lib/cardOps.js'
@@ -172,7 +183,9 @@ const titleInputEl = ref(null)
 const titleDraft = ref(props.node.attrs.title || '')
 const titleHasMath = computed(() => containsMathSyntax(titleDraft.value))
 const collapsed = computed(() => !!props.node.attrs.collapsed)
-const images = computed(() => props.node.attrs.images || [])
+const images = computed(() => (props.node.attrs.images || []).filter(im=>im?.rel))
+const candidate = computed(()=> kind.value==='question' && !images.value.length && props.node.attrs.images?.length === 1 && state.pictureCandidates?.[current.value?.id])
+function acceptCandidate() { if(candidate.value) props.updateAttributes({ images: [{rel:candidate.value,caption:'原题截图'}] }) }
 const annotationPages = computed(() => props.node.attrs.annotationPages || [])
 const badge = computed(() => props.node.attrs.badge || cfg.value.badge)
 const revealed = ref(false)
@@ -337,6 +350,13 @@ function addMistake() {
     image: images.value[0]?.rel || pre.image || ''
   })
 }
+async function askQuestion(rel = images.value[0]?.rel || '') {
+  const noteId = current.value?.id
+  try {
+    const text = props.node.textBetween(0, props.node.content.size, '\n', n => n.attrs?.latex || '')
+    await askAboutQuestion(text, rel, '题目卡片', () => current.value?.id === noteId)
+  } catch (e) { toast(e.message || '打开提问失败', 'error') }
+}
 function askAi() {
   if (!state.ui.rightOpen) toggleRight()
   runAi('analyze', { selection: (props.node.textContent || '').slice(0, 1400), userLabel: '解析原题：' + (titleDraft.value || '原题') })
@@ -348,7 +368,7 @@ async function reocrQuestion() {
   if (!rel) { toast('当前卡片没有题目截图', 'info'); return }
   ocrBusy.value = true
   try {
-    const attempts = [{ rel }, { rel, forceExternal: true, forceFormula: true, forceEnhance: true }]
+    const attempts = [{ rel }, { rel, forceEnhance: true }]
     let text = ''
     for (const a of attempts) {
       const res = await call('ocrAsset', a, 90000)
@@ -379,16 +399,17 @@ async function pickImage() {
 }
 function insertInside(node) {
   const pos = typeof props.getPos === 'function' ? props.getPos() : null
-  if (pos == null) { props.editor.chain().focus().insertContent(node).run(); return }
+  if (pos == null || props.editor.isDestroyed) return false
   const end = pos + props.node.nodeSize - 1
-  props.editor.chain().focus().insertContentAt(end, node).run()
+  return props.editor.chain().focus().insertContentAt(end, node).run()
 }
 function addHandwriting() {
   openCanvas({
     pages: [], mode: 'handwriting', title: '手写推导',
-    onSave: (pages) => {
-      insertInside({ type: 'handwritingBlock', attrs: { pages, title: '手写推导' } })
-      toast('手写内容已嵌入卡片', 'success')
+    onSave: (pages, title) => {
+      const ok = insertInside({ type: 'handwritingBlock', attrs: { pages, title: title || '手写推导' } })
+      if (ok) toast('手写内容已嵌入卡片', 'success')
+      return ok
     }
   })
 }

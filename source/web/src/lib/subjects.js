@@ -43,11 +43,11 @@ export const SUBJECT_PROFILES = {
     '电阻', '电容', '电感', '欧姆定律', '基尔霍夫', '电磁感应', '波动', '干涉', '衍射', '折射', '全反射', '简谐运动',
     '热力学', '理想气体', '卡诺循环', '光子', '光电效应', '相对论', '量子', 'Archard', '磨损'
   ], [
-    { chapter: '力学', tags: ['力学'], pattern: /质点|位移|速度|加速度|牛顿|受力|动量|冲量|机械能|动能|势能|摩擦力|刚体|角动量|力矩|Archard|磨损/i, points: ['牛顿定律与力学模型'] },
+    { chapter: '力学', tags: ['力学'], pattern: /质点|位移|速度|加速度|牛顿(?!环)|受力|动量|冲量|机械能|动能|势能|摩擦力|刚体|角动量|力矩|Archard|磨损/i, points: ['牛顿定律与力学模型'] },
     { chapter: '电磁学', tags: ['电磁学'], pattern: /电场|电势|磁场|磁通量|洛伦兹力|安培力|电阻|电容|电感|欧姆定律|基尔霍夫|电磁感应/i, points: ['电场与磁场'] },
-    { chapter: '振动与波', tags: ['振动与波'], pattern: /简谐运动|振动|波动|干涉|衍射|折射|全反射|波长|频率|多普勒/i, points: ['机械波与光波'] },
+    { chapter: '振动与波', tags: ['振动与波'], pattern: /简谐运动|振动|波动|干涉|衍射|折射|全反射|波长|频率|多普勒|牛顿环|薄膜干涉|空气薄膜/i, points: ['机械波与光波'] },
     { chapter: '热学', tags: ['热学'], pattern: /热力学|理想气体|卡诺循环|内能|热量|等温|绝热|熵增/i, points: ['热力学定律'] },
-    { chapter: '近代物理', tags: ['近代物理'], pattern: /光子|光电效应|相对论|量子|原子核|衰变|能级跃迁/i, points: ['量子与相对论初步'] }
+    { chapter: '近代物理', tags: ['近代物理'], pattern: /势阱|势垒|量子隧穿|波函数|归一化|德布罗意|物质波|波粒二象性|不确定关系|薛定谔|光子|光电效应|康普顿|黑体辐射|玻尔|氢原子|能级跃迁|相对论|长度收缩|时间膨胀|洛伦兹|质能方程|原子核|衰变|量子|μ子|缪子|介子|固有寿命|固有长度|接近光速|X\s*射线散射|散射光波长改变量/i, points: ['量子与相对论初步'] }
   ], { tips: { review: '先画受力/电路/过程示意图，列原始方程再代入数据；注意单位、方向和正负号。', ai: '公式与单位必须用 LaTeX；矢量方向、正负号、过程条件与边界要明确，计算题给出已知—求—解步骤。' } }),
 
   '生物': P('生物', [
@@ -187,7 +187,9 @@ const SUBJECT_STRONG = [
   { name: '物理', w: 1.9, pattern: /电场强度|电势差|电势能|电容器|电通量|高斯定理|磁感应强度|磁通量|洛伦兹力|安培力|欧姆定律|基尔霍夫|电磁感应|法拉第|楞次定律|麦克斯韦方程组/ },
   { name: '物理', w: 1.8, pattern: /干涉条纹|衍射条纹|双缝干涉|单缝衍射|空气劈尖|光栅|薄膜干涉|牛顿环|折射率|全反射|偏振|焦距|透镜|光程差|狭缝/ },
   { name: '物理', w: 1.7, pattern: /理想气体|卡诺循环|热力学第?[一二三]定律|等温过程|绝热过程|等容过程|等压过程|内能|熵增|分子动理论|热机效率/ },
-  { name: '物理', w: 1.9, pattern: /光电效应|光子|康普顿|德布罗意|波粒二象性|相对论|质能方程|长度收缩|时间膨胀|能级跃迁|原子核|放射性衰变|薛定谔/ },
+  { name: '物理', w: 1.9, pattern: /光电效应|光子|康普顿|德布罗意|波粒二象性|相对论|质能方程|长度收缩|时间膨胀|能级跃迁|原子核|放射性衰变|薛定谔|接近光速|X\s*射线散射|散射光波长改变量|康普顿散射|π\+?介子|介子/ },
+  { name: '物理', w: 2.1, pattern: /一维无限深势阱|无限深势阱|势阱|势垒|量子隧穿|波函数归一化|归一化常数|德布罗意|物质波|波粒二象性|不确定关系|黑体辐射|玻尔理论|氢原子|μ子|缪子|固有寿命|固有长度/ },
+  { name: '物理', w: 2.2, pattern: /μ子|缪子|固有寿命|固有长度|(?:光年.{0,60}(?:参考系|飞船|宇航员|火箭)|(?:参考系|飞船|宇航员|火箭).{0,60}光年)|(?:火箭|飞船|导弹|参考系|钟).{0,40}\d+(?:\.\d+)?\s*c\b|\d+(?:\.\d+)?\s*c\b.{0,40}(?:火箭|飞船|导弹|参考系|钟)/ },
   { name: '数学', w: 1.7, pattern: /极限|导数|微分|不定积分|定积分|重积分|曲线积分|曲面积分|级数|收敛|发散|泰勒|麦克劳林|洛必达|拉格朗日|中值定理|偏导数|全微分|梯度|散度|旋度|微分方程|通解|特解/ },
   { name: '数学', w: 2.3, pattern: /矩阵|行列式|特征值|特征向量|线性方程组|向量空间|线性相关|线性无关|向量组的秩|正交矩阵|相似对角化|二次型|初等变换|逆矩阵/ },
   { name: '数学', w: 2.1, pattern: /随机变量|概率分布|数学期望|方差|标准差|正态分布|二项分布|泊松分布|条件概率|贝叶斯|大数定律|中心极限定理|假设检验|置信区间|参数估计|协方差|相关系数/ },
@@ -218,7 +220,7 @@ export const SUBJECT_SUBFIELDS = [
   { key: '电磁学', base: '物理', aliases: ['电磁学', '电学'], pattern: /电场强度|电势|电势差|电容|电通量|高斯定理|磁场|磁感应强度|磁通量|洛伦兹力|安培力|电阻|欧姆定律|基尔霍夫|电磁感应|法拉第|楞次定律|麦克斯韦|电感/ },
   { key: '光学', base: '物理', aliases: ['光学', '波动光学'], pattern: /干涉|衍射|折射|全反射|偏振|双缝|光栅|薄膜干涉|牛顿环|空气劈尖|光程|焦距|透镜|狭缝|条纹间距|波长/ },
   { key: '热学', base: '物理', aliases: ['热学', '热力学'], pattern: /理想气体|热力学|卡诺循环|内能|热量|等温|绝热|等容|等压|熵增|分子动理论|麦克斯韦速率|压强/ },
-  { key: '近代物理', base: '物理', aliases: ['近代物理', '量子力学', '原子物理'], pattern: /光子|光电效应|康普顿|相对论|质能方程|洛伦兹变换|长度收缩|时间膨胀|量子|波粒二象性|德布罗意|原子核|衰变|能级跃迁|薛定谔|不确定关系/ },
+  { key: '近代物理', base: '物理', aliases: ['近代物理', '量子力学', '原子物理'], pattern: /势阱|势垒|量子隧穿|波函数|归一化|光子|光电效应|康普顿|相对论|质能方程|洛伦兹变换|长度收缩|时间膨胀|量子|波粒二象性|德布罗意|物质波|原子核|衰变|能级跃迁|薛定谔|不确定关系|黑体辐射|玻尔|氢原子|μ子|缪子|介子|固有寿命|固有长度|光年|接近光速|X\s*射线散射|散射光波长改变量/ },
   { key: '马原', base: '政治', aliases: ['马原', '马克思主义基本原理'], pattern: /马克思主义|唯物史观|剩余价值|资本论|政治经济学|科学社会主义|辩证唯物主义|历史唯物主义/ },
   { key: '毛概', base: '政治', aliases: ['毛概', '毛泽东思想', '中国特色社会主义理论体系'], pattern: /毛泽东思想|新民主主义革命|社会主义改造|邓小平理论|三个代表|科学发展观|中国特色社会主义/ },
   { key: '习概', base: '政治', aliases: ['习概', '习近平新时代中国特色社会主义思想'], pattern: /习近平新时代中国特色社会主义思想|新时代|中国式现代化|新发展理念|全过程人民民主/ },
@@ -306,8 +308,16 @@ export function getSubjectProfile(subject) {
   return SUBJECT_PROFILES[canon] || SUBJECT_PROFILES['其他']
 }
 
+const MODERN_PHYSICS_SIGNAL = /(?:势阱|势垒|量子隧穿|波函数|归一化|德布罗意|物质波|波粒二象性|不确定关系|薛定谔|光子|光电效应|康普顿|黑体辐射|玻尔|氢原子|能级跃迁|原子核|放射性|衰变|相对论|长度收缩|时间膨胀|洛伦兹|质能方程|μ子|缪子|介子|固有寿命|固有长度|光年|接近光速|X\s*射线散射|散射光波长改变量|(?:火箭|飞船|导弹|参考系|钟).{0,40}\d+(?:\.\d+)?\s*c\b|\d+(?:\.\d+)?\s*c\b.{0,40}(?:火箭|飞船|导弹|参考系|钟))/i
 function chapterForRaw(raw, subject) {
   const profile = getSubjectProfile(subject)
+  // 物理：近代物理信号优先于“波长/速度/能量”等通用词，避免德布罗意波、光电效应、相对论被归到振动与波或力学
+  // V11.3.8：OCR 常把“德布罗意”等词在换行处拆开，追加去空白后的紧凑文本一起判断
+  const compact = String(raw || '').replace(/\s+/g, '')
+  if (profile.name === '物理' && (MODERN_PHYSICS_SIGNAL.test(raw) || MODERN_PHYSICS_SIGNAL.test(compact))) {
+    const modern = (profile.chapters || []).find(r => r.chapter === '近代物理')
+    if (modern) return { chapter: modern.chapter, tags: [...modern.tags], points: [...modern.points] }
+  }
   let best = null, bestScore = 0
   for (let i = 0; i < (profile.chapters || []).length; i++) {
     const rule = profile.chapters[i]
@@ -401,7 +411,9 @@ export function subjectAudit(text, opts = {}) {
   for (const rule of SUBJECT_SUBFIELDS) {
     const n = countRegex(raw, rule.pattern)
     const aliasHit = !!aliasHitFields[rule.key] || (rule.aliases || []).some(a => a && (raw.includes(a) || title.includes(a)))
-    const sc = n + (aliasHit ? 2 : 0)
+    let sc = n + (aliasHit ? 2 : 0)
+    // 近代物理信号（德布罗意波/势阱/相对论运动学等）优先于“波长/速度/参考系”等通用词命中的光学或力学子方向
+    if (rule.key === '近代物理' && (MODERN_PHYSICS_SIGNAL.test(raw) || MODERN_PHYSICS_SIGNAL.test(raw.replace(/\s+/g, '')))) sc += 2
     if (sc <= 0) continue
     if (sc > subfieldScore) { subfieldScore = sc; subfield = rule }
   }
@@ -477,7 +489,7 @@ export function guessTags(text, subject) {
 // 把文本的识别结果映射到用户当前学科列表：支持细分方向、别名与自定义学科，且绝不返回列表外学科
 export function pickSubjectForText(text, allowed = [], opts = {}) {
   const list = (Array.isArray(allowed) ? allowed : []).map(x => typeof x === 'string' ? x : (x && x.name)).map(x => String(x || '').trim()).filter(Boolean)
-  const audit = subjectAudit(text, { title: opts.title || '' })
+  const audit = (opts.audit && typeof opts.audit === 'object') ? opts.audit : subjectAudit(text, { title: opts.title || '' })
   if (!list.length) return audit.subject
   const explicit = String(opts.subject || '').trim()
   if (explicit && list.includes(explicit)) return explicit

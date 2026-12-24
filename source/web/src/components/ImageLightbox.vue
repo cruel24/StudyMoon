@@ -73,7 +73,8 @@ function run(a) {
 }
 function onKey(e) {
   if (!p.value) return
-  if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeImagePreview() }
+  if (e.isComposing) return
+  if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); closeImagePreview() }
   else if (e.key === 'ArrowLeft') { e.preventDefault(); go(-1) }
   else if (e.key === 'ArrowRight') { e.preventDefault(); go(1) }
   else if (e.key === '+' || e.key === '=') { e.preventDefault(); zoomIn() }

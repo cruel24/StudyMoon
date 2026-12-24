@@ -40,6 +40,7 @@
             <div class="em-title">导出当前笔记</div>
             <button class="em-item" @click="runExport(exportCurrentMd)"><FileText :size="14" /><span>Markdown 文档</span><span class="em-ext">.md</span></button>
             <button class="em-item" @click="runExport(exportPdf)"><Printer :size="14" /><span>PDF（A4 打印）</span><span class="em-ext">.pdf</span></button>
+            <button class="em-item" @click="runExport(exportCurrentPlainText)"><FileType :size="14" /><span>纯文本</span><span class="em-ext">.txt</span></button>
             <div class="em-sep"></div>
             <button class="em-item" @click="runExport(exportAllMd)"><Files :size="14" /><span>导出全部笔记</span><span class="em-ext">.md</span></button>
             <button class="em-item" @click="openHistory"><History :size="14" /><span>历史版本</span><span class="em-ext">时光机</span></button>
@@ -65,11 +66,11 @@
 <script setup>
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import {
-  Search, ChevronRight, ScanLine, FolderInput, Download, ChevronDown, FileText, Printer, Files, History,
+  Search, ChevronRight, ScanLine, FolderInput, Download, ChevronDown, FileText, Printer, Files, History, FileType,
   Sparkles, PanelsTopLeft, Focus, Brain, Shrink, Timer, PenTool
 } from 'lucide-vue-next'
 import {
-  state, current, navTitle, setMode, toggleRight, importFilesAsNote, exportCurrentMd, exportPdf, exportAllMd,
+  state, current, navTitle, setMode, toggleRight, importFilesAsNote, exportCurrentMd, exportPdf, exportAllMd, exportCurrentPlainText,
   loadHistory, toast, toggleStudyMini, openCanvasMini
 } from '../store.js'
 import { call, isHost } from '../lib/bridge.js'
@@ -84,10 +85,18 @@ async function doCapture() {
 }
 function runExport(fn) { exportOpen.value = false; fn() }
 function openBoardMini() { openCanvasMini({ title: '画板小窗', mode: 'handwriting', origin: 'topbar' }) }
-async function openHistory() { exportOpen.value = false; await loadHistory(); state.modals.history = state.modals.history || true }
+async function openHistory() {
+  exportOpen.value = false
+  if (!current.value) { toast('没有可查看历史版本的笔记', 'info'); return }
+  await loadHistory()
+  const h = state.modals.history
+  if (h && Array.isArray(h.versions) && h.versions.length) state.modals.history = h
+  else { state.modals.history = false; toast('暂无历史版本', 'info') }
+}
 function onDocClick() { exportOpen.value = false }
-onMounted(() => document.addEventListener('click', onDocClick))
-onBeforeUnmount(() => document.removeEventListener('click', onDocClick))
+function onShellKeydown(e) { if (e.isComposing) return; if (e.key === 'Escape' && exportOpen.value) exportOpen.value = false }
+onMounted(() => { document.addEventListener('click', onDocClick); window.addEventListener('keydown', onShellKeydown, true) })
+onBeforeUnmount(() => { document.removeEventListener('click', onDocClick); window.removeEventListener('keydown', onShellKeydown, true) })
 </script>
 
 <style scoped>

@@ -8,7 +8,7 @@
               <span class="ob-logo"><Moon :size="19" /></span>
               <div>
                 <b>欢迎使用星月学习工作台</b>
-                <small>V11.0 · 首次使用引导（约 2 分钟）</small>
+                <small>V12.1.0 · 首次使用引导（约 2 分钟）</small>
               </div>
             </div>
             <button class="ob-close" data-testid="ob-skip-all" title="跳过引导（稍后可在设置中重新打开）" @click="skipAll"><X :size="16" /></button>
@@ -567,6 +567,9 @@ async function beginTour() {
 
 function onKey(e) {
   if (!state.onboarding.open) return
+  if (e.isComposing) return
+  const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : ''
+  if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return
   if (e.key === 'Escape') { e.preventDefault(); skipAll() }
 }
 

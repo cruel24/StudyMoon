@@ -191,7 +191,9 @@ class BehaviorModel
     {
         try
         {
-            string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "StudyMoonV9");
+            string dir = store != null && !string.IsNullOrEmpty(store.Root)
+                ? store.Root
+                : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "StudyMoonV9");
             string fp = null;
             if (debug)
             {

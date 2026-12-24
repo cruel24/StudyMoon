@@ -118,6 +118,14 @@ static class EngineClient
         }
     }
 
+    // 外部引擎令牌：读进程环境变量 SM_TOKEN；宿主设置中无独立服务令牌配置项，故不读设置、不新增设置项。
+    // 无令牌时返回空串，调用方不加令牌头，请求与基线逐字节等价。
+    static string ReadEngineToken()
+    {
+        try { return (Environment.GetEnvironmentVariable("SM_TOKEN") ?? "").Trim(); }
+        catch { return ""; }
+    }
+
     public static Dictionary<string, object> HttpJson(string method, string url, Dictionary<string, object> body, int timeoutMs, out string error, out int statusCode)
     {
         error = ""; statusCode = 0;
@@ -136,6 +144,7 @@ static class EngineClient
             req.Accept = "application/json";
             req.UserAgent = "StudyMoon/10.9";
             if (IsBuiltInGatewayUrl(url)) req.Headers["X-StudyMoon-Token"] = LocalEngineGateway.Token;
+            else { string engineToken = ReadEngineToken(); if (engineToken.Length > 0) req.Headers["X-StudyMoon-Token"] = engineToken; }
             if (method == "POST")
             {
                 string payload = MiniJson.Write(body ?? new Dictionary<string, object>());
@@ -345,6 +354,8 @@ static class EngineClient
         Dictionary<string, object> body = new Dictionary<string, object>();
         body["imageBase64"] = imageBase64 ?? ""; body["mode"] = mode ?? p.Mode;
         body["wantLines"] = true; body["preprocess"] = true;
+        // V11.5：缓存键纳入识别档位与全局公式开关，避免用户改设置后命中旧策略缓存
+        body["_policy"] = p.Mode + "|" + (p.GlobalFormula ? "g" : "n") + "|" + (p.NormalizeLatex ? "z" : "p");
         string err; int code; Stopwatch sw = Stopwatch.StartNew();
         bool cached; Dictionary<string, object> d = HttpJsonCached("ocr", "POST", url, body, timeoutMs, out err, out code, out cached);
         sw.Stop();
@@ -382,6 +393,7 @@ static class EngineClient
         Dictionary<string, object> body = new Dictionary<string, object>();
         body["text"] = text ?? "";
         if (boxes != null && boxes.Count > 0) body["boxes"] = boxes;
+        body["_policy"] = p.Mode + "|" + (p.GlobalFormula ? "g" : "n") + "|" + (p.NormalizeLatex ? "z" : "p");
         string err; int code;
         bool cached; Dictionary<string, object> d = HttpJsonCached("layout", "POST", url, body, timeoutMs, out err, out code, out cached);
         if (d == null) { res["error"] = err; return res; } res["cached"] = cached;
@@ -400,6 +412,7 @@ static class EngineClient
         if (url.Length == 0) { res["error"] = "未配置公式识别引擎地址"; return res; }
         Dictionary<string, object> body = new Dictionary<string, object>();
         body["imageBase64"] = imageBase64 ?? ""; body["text"] = text ?? "";
+        body["_policy"] = p.Mode + "|" + (p.GlobalFormula ? "g" : "n") + "|" + (p.NormalizeLatex ? "z" : "p");
         string err; int code;
         bool cached; Dictionary<string, object> d = HttpJsonCached("formula", "POST", url, body, timeoutMs, out err, out code, out cached);
         if (d == null) { res["error"] = err; return res; } res["cached"] = cached;
@@ -422,6 +435,7 @@ static class EngineClient
         if (url.Length == 0) { res["error"] = "未配置手写识别引擎地址"; return res; }
         Dictionary<string, object> body = new Dictionary<string, object>();
         body["imageBase64"] = imageBase64 ?? ""; body["strokes"] = strokes ?? new List<object>(); body["bounds"] = bounds ?? new Dictionary<string, object>();
+        body["_policy"] = p.Mode + "|" + (p.GlobalFormula ? "g" : "n") + "|" + (p.NormalizeLatex ? "z" : "p");
         string err; int code;
         bool cached; Dictionary<string, object> d = HttpJsonCached("handwriting", "POST", url, body, timeoutMs, out err, out code, out cached);
         if (d == null) { res["error"] = err; return res; } res["cached"] = cached;
@@ -440,6 +454,7 @@ static class EngineClient
         if (!p.ExternalEmbedConfigured || url.Length == 0) { error = "未配置向量引擎"; return null; }
         Dictionary<string, object> body = new Dictionary<string, object>();
         body["text"] = text ?? "";
+        body["_policy"] = p.Mode + "|" + (p.GlobalFormula ? "g" : "n") + "|" + (p.NormalizeLatex ? "z" : "p");
         int code;
         bool cached; Dictionary<string, object> d = HttpJsonCached("embed", "POST", url, body, timeoutMs, out error, out code, out cached);
         if (d == null) return null; d["cached"] = cached;

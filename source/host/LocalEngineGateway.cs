@@ -16,7 +16,7 @@ using System.Threading;
 /// </summary>
 static class LocalEngineGateway
 {
-    public const string Version = "V10.6-M";
+    public const string Version = "V12.1.0";
     public const string EngineName = "StudyMoon 内置本地识别网关";
     const int MaxBody = 32 * 1024 * 1024;
     static TcpListener listener;
@@ -43,6 +43,12 @@ static class LocalEngineGateway
         int diff = 0;
         for (int i = 0; i < a.Length; i++) diff |= a[i] ^ b[i];
         return diff == 0;
+    }
+
+    // V11.5 rec2：统一规范化开关关闭时只做识别；读策略失败默认开启（与既有默认行为一致）。
+    static bool NormalizeLatexEnabled()
+    {
+        try { return RecognitionPolicy.Load(gatewayStore).NormalizeLatex; } catch { return true; }
     }
 
     static string HeaderValue(Dictionary<string, string> headers, string key)
@@ -381,7 +387,12 @@ static class LocalEngineGateway
         {
             byte[] bytes = Convert.FromBase64String(s);
             MemoryStream ms = new MemoryStream(bytes);
-            Bitmap bmp = new Bitmap(ms);
+            Bitmap src = new Bitmap(ms);
+            // O8 修复：GDI+ 的 Bitmap(Stream) 持有底层流，流提前释放后再读像素 / 再保存可能抛 ArgumentException（坏图）。
+            // 克隆一份独立位图（像素拷贝），使返回位图脱离流；随后可安全释放源位图与流。
+            // 代价：克隆期间峰值多一份源位图栅格（4K 24bpp ≈ 25MB，克隆完成后源位图与流立即释放）。
+            Bitmap bmp = new Bitmap(src);
+            src.Dispose();
             ms.Dispose();
             return bmp;
         }
@@ -463,7 +474,8 @@ static class LocalEngineGateway
                 if (seg.ContainsKey("score")) { try { score = Convert.ToDouble(seg["score"], CultureInfo.InvariantCulture); } catch { score = 0.75; } }
                 Dictionary<string, object> fm = new Dictionary<string, object>();
                 fm["original"] = original;
-                fm["latex"] = latex.Length > 0 ? latex : original;
+                string gx = latex.Length > 0 ? latex : original;
+                fm["latex"] = NormalizeLatexEnabled() ? FormulaNormalizer.Normalize(gx) : gx;
                 fm["confidence"] = Math.Round(Math.Max(0.3, Math.Min(0.99, score)), 3);
                 fm["kind"] = S(seg, "kind", "");
                 fm["source"] = "StudyMoon M2 化学规则";

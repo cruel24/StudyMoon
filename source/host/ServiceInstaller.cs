@@ -7,6 +7,7 @@ using System.IO.Compression;
 using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 
@@ -22,8 +23,94 @@ static class ServiceInstaller
     static Dictionary<string, object> state = NewState(false);
     static Thread worker;
     static Process serviceProcess;
+    static IntPtr serviceJobHandle = IntPtr.Zero;
     static readonly object ServiceLogLock = new object();
     static string installLogPath = "";
+
+    // ---- Win32 Job Object：主进程退出时连带回收外部识别服务子进程（H2 防孤儿化）----
+    const int JobObjectExtendedLimitInformation = 9;
+    const uint JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000;
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct JOBOBJECT_BASIC_LIMIT_INFORMATION
+    {
+        public long PerProcessUserTimeLimit;
+        public long PerJobUserTimeLimit;
+        public uint LimitFlags;
+        public UIntPtr MinimumWorkingSetSize;
+        public UIntPtr MaximumWorkingSetSize;
+        public uint ActiveProcessLimit;
+        public UIntPtr Affinity;
+        public uint PriorityClass;
+        public uint SchedulingClass;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct IO_COUNTERS
+    {
+        public ulong ReadOperationCount;
+        public ulong WriteOperationCount;
+        public ulong OtherOperationCount;
+        public ulong ReadTransferCount;
+        public ulong OtherTransferCount;
+        public ulong WriteTransferCount;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+    {
+        public JOBOBJECT_BASIC_LIMIT_INFORMATION BasicLimitInformation;
+        public IO_COUNTERS IoInfo;
+        public UIntPtr ProcessMemoryLimit;
+        public UIntPtr JobMemoryLimit;
+        public UIntPtr PeakProcessMemoryUsed;
+        public UIntPtr PeakJobMemoryUsed;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern IntPtr CreateJobObject(IntPtr lpJobAttributes, string lpName);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool SetInformationJobObject(IntPtr hJob, int jobObjectInfoClass,
+        ref JOBOBJECT_EXTENDED_LIMIT_INFORMATION lpInfo, int cb);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool AssignProcessToJobObject(IntPtr hJob, IntPtr hProcess);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool CloseHandle(IntPtr hObject);
+
+    /// <summary>
+    /// 把子进程加入带 KILL_ON_JOB_CLOSE 限制的 Job：宿主进程退出（句柄关闭）时内核连带杀掉子进程。
+    /// 嵌套 Job / 权限受限时 Assign 失败则静默降级为不加 Job（与修复前行为一致），不阻断服务启动。
+    /// </summary>
+    static void AttachToJobObject(Process p)
+    {
+        IntPtr job = IntPtr.Zero;
+        try
+        {
+            job = CreateJobObject(IntPtr.Zero, null);
+            if (job == IntPtr.Zero) return;
+            var info = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, ref info, Marshal.SizeOf(info)))
+            {
+                CloseHandle(job);
+                return;
+            }
+            bool assigned = false;
+            try { assigned = AssignProcessToJobObject(job, p.Handle); }
+            catch { assigned = false; }
+            if (!assigned) { CloseHandle(job); return; }
+            serviceJobHandle = job;
+        }
+        catch { try { if (job != IntPtr.Zero) CloseHandle(job); } catch { } }
+    }
+
+    static void CloseJobHandle()
+    {
+        try { if (serviceJobHandle != IntPtr.Zero) { CloseHandle(serviceJobHandle); serviceJobHandle = IntPtr.Zero; } } catch { }
+    }
 
     static ServiceInstaller()
     {
@@ -112,7 +199,7 @@ static class ServiceInstaller
                     res["installedBaseUrl"] = Str(mf, "baseUrl", "");
                     long pid = 0; try { pid = Convert.ToInt64(mf.ContainsKey("pid") ? mf["pid"] : 0, CultureInfo.InvariantCulture); } catch { }
                     bool alive = false;
-                    if (pid > 0) { try { Process p = Process.GetProcessById((int)pid); alive = !p.HasExited; } catch { } }
+                    if (pid > 0) { try { using (Process p = Process.GetProcessById((int)pid)) { alive = !p.HasExited; } } catch { } }
                     res["serviceRunning"] = alive;
                 }
             }
@@ -633,12 +720,13 @@ static class ServiceInstaller
     {
         try
         {
-            if (serviceProcess != null && !serviceProcess.HasExited)
+            if (serviceProcess != null)
             {
-                try { serviceProcess.Kill(); } catch { }
-                try { serviceProcess.WaitForExit(2500); } catch { }
+                try { if (!serviceProcess.HasExited) { serviceProcess.Kill(); serviceProcess.WaitForExit(2500); } } catch { }
+                try { serviceProcess.Dispose(); } catch { }
                 serviceProcess = null;
             }
+            CloseJobHandle();
         }
         catch { }
         string eng = EngineOfPort(port);
@@ -661,7 +749,7 @@ static class ServiceInstaller
                     int pid;
                     if (!int.TryParse(parts[parts.Length - 1], out pid) || pid <= 0) continue;
                     if (pid == Process.GetCurrentProcess().Id) continue;
-                    try { Process.GetProcessById(pid).Kill(); } catch { }
+                    try { using (Process victim = Process.GetProcessById(pid)) { victim.Kill(); } } catch { }
                     Thread.Sleep(600);
                 }
             }
@@ -730,6 +818,7 @@ static class ServiceInstaller
         p.Start();
         p.BeginOutputReadLine(); p.BeginErrorReadLine();
         serviceProcess = p;
+        AttachToJobObject(p);
         string baseUrl = "http://127.0.0.1:" + port;
         health = null;
         for (int i = 0; i < 180; i++)

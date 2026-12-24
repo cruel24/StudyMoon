@@ -34,6 +34,10 @@ static class AiBridge
     static readonly object gate = new object();
     static readonly Dictionary<string, bool> cancelled = new Dictionary<string, bool>();
     static readonly Dictionary<string, HttpWebRequest> active = new Dictionary<string, HttpWebRequest>();
+    static readonly object usageGate = new object();
+    static readonly HashSet<string> usageWarnings = new HashSet<string>();
+    // 本次会话内账本被损坏并重建过的 key（供 Usage 返回体带 ledgerReset 提示）。
+    static readonly HashSet<string> ledgerReset = new HashSet<string>();
 
     static AiBridge()
     {
@@ -446,7 +450,7 @@ static class AiBridge
     {
         Dictionary<string, object> tm = Obj(ai != null && ai.ContainsKey("taskModels") ? ai["taskModels"] : null);
         if (tm == null) return fallback;
-        // Preferred layout: taskModels[providerId] = { chat, solve, organize, vision, tag }
+        // Preferred layout: taskModels[providerId] = { chat, solve, parse, organize, vision, tag }
         Dictionary<string, object> pd = Obj(tm.ContainsKey(providerKey) ? tm[providerKey] : null);
         if (pd != null)
         {
@@ -460,11 +464,310 @@ static class AiBridge
         return fallback;
     }
 
+    // One SQLite entry per service + key. Never keep a prompt, the endpoint URL,
+    // the API key or the provider's response body in the usage ledger.
+    static string UsageKey(Endpoint ep)
+    {
+        using (var hash = System.Security.Cryptography.SHA256.Create())
+            return "aiUsage.v1." + Convert.ToBase64String(hash.ComputeHash(
+                Encoding.UTF8.GetBytes(ChatUrl(ep) + "\n" + ep.ApiKey)));
+    }
+
+    static long Count(Dictionary<string, object> data, string name, long fallback = 0)
+    {
+        long n;
+        return long.TryParse(S(data, name, ""), NumberStyles.None, CultureInfo.InvariantCulture, out n)
+            && n >= 0 && n <= 9007199254740991L ? n : fallback;
+    }
+
+    // Built-in reference prices (CNY per 1k tokens). Local / self-hosted and unknown
+    // providers are priced at 0: the bubble shows an explicit "未计价" note instead
+    // of a fabricated amount. Prices follow the public DeepSeek / 火山方舟 tiers and
+    // are only used as an estimate, never as a billing figure.
+    static void PriceFor(Endpoint ep, out decimal inputPerK, out decimal outputPerK)
+    {
+        inputPerK = 0m; outputPerK = 0m;
+        if (ep == null || ep.Local) return;
+        string mode = (ep.Mode ?? "").ToLowerInvariant();
+        string model = (ep.Model ?? "").ToLowerInvariant();
+        if (mode == "deepseek")
+        {
+            if (model.Contains("reasoner") || model.Contains("r1")) { inputPerK = 0.001m; outputPerK = 0.004m; }
+            else { inputPerK = 0.001m; outputPerK = 0.002m; }
+            return;
+        }
+        if (mode == "ark")
+        {
+            // doubao-1-5-pro-32k 等：按火山方舟公开档位区间保守计价，仅作估算
+            inputPerK = 0.0008m; outputPerK = 0.002m;
+        }
+    }
+
+    static decimal EstimateCost(Endpoint ep, long input, long output)
+    {
+        decimal pin, pout; PriceFor(ep, out pin, out pout);
+        if (input < 0) input = 0; if (output < 0) output = 0;
+        return Math.Round(input * pin / 1000m + output * pout / 1000m, 2, MidpointRounding.AwayFromZero);
+    }
+
+    static string TodayKey() { return DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture); }
+
+    sealed class TokenReport
+    {
+        long input, output, total;
+        bool reported;
+
+        // Usage is cumulative within a stream. Keep the last valid report, including
+        // usage-only SSE frames (choices = []) and Ollama's final NDJSON frame.
+        public void Observe(Dictionary<string, object> frame)
+        {
+            if (frame == null) return;
+            var u = frame.ContainsKey("usage") ? Obj(frame["usage"]) : null;
+            long i = u == null ? Count(frame, "prompt_eval_count", -1) : Count(u, "prompt_tokens", Count(u, "input_tokens", -1));
+            long o = u == null ? Count(frame, "eval_count", -1) : Count(u, "completion_tokens", Count(u, "output_tokens", -1));
+            long t = Count(u, "total_tokens", -1);
+            if (t < 0 && (i < 0 || o < 0)) return;
+            input = Math.Max(0, i); output = Math.Max(0, o);
+            total = t < 0 ? input + output : t;
+            reported = true;
+        }
+
+        void AddTo(Dictionary<string, object> d)
+        {
+            d["requests"] = Count(d, "requests") + 1;
+            d["missing"] = Count(d, "missing") + (reported ? 0 : 1);
+            d["totalTokens"] = Count(d, "totalTokens") + total;
+            d["inputTokens"] = Count(d, "inputTokens") + input;
+            d["outputTokens"] = Count(d, "outputTokens") + output;
+        }
+
+        public void Save(StudyStore store, Endpoint ep)
+        {
+            lock (usageGate)
+            {
+                string key = UsageKey(ep);
+                try
+                {
+                    string raw = store.GetMeta(key);
+                    bool corrupted;
+                    var ledger = ParseLedger(raw, out corrupted);
+                    if (corrupted)
+                    {
+                        // 账本损坏（非对象 JSON / 半截写入）：先把坏值落盘备份留证，再重建空账本继续记账，
+                        // 避免后续该 key 的所有用量静默丢失；同时置告警与重置标记供 UI 提示。
+                        BackupCorruptLedger(store, key, raw);
+                        usageWarnings.Add(key);
+                        ledgerReset.Add(key);
+                        LogWarn("用量账本损坏，已备份坏值并重建空账本：" + key);
+                    }
+                    var models = ledger.ContainsKey("models") ? Obj(ledger["models"]) : null;
+                    if (models == null) models = new Dictionary<string, object>();
+                    var model = models.ContainsKey(ep.Model) ? Obj(models[ep.Model]) : null;
+                    if (model == null) model = new Dictionary<string, object>();
+                    AddTo(ledger);
+                    AddTo(model);
+                    models[ep.Model] = model;
+                    ledger["models"] = models;
+                    // Per-day rolling ledger (kept 30 days) so the pet bubble can show
+                    // "今日已用" from real recorded tokens instead of a hard-coded figure.
+                    var days = ledger.ContainsKey("days") ? Obj(ledger["days"]) : null;
+                    if (days == null) days = new Dictionary<string, object>();
+                    string today = TodayKey();
+                    var day = days.ContainsKey(today) ? Obj(days[today]) : null;
+                    if (day == null) day = new Dictionary<string, object>();
+                    AddTo(day);
+                    days[today] = day;
+                    PruneDays(days, 30);
+                    ledger["days"] = days;
+                    store.SetMeta(key, MiniJson.Write(ledger));
+                }
+                catch (Exception ex) { usageWarnings.Add(key); LogWarn("用量账本写入失败：" + ex.Message); } // Never discard a generated answer on a storage error.
+            }
+        }
+
+        static void PruneDays(Dictionary<string, object> days, int keepDays)
+        {
+            if (days == null || days.Count <= keepDays) return;
+            var keys = new List<string>(days.Keys);
+            keys.Sort(StringComparer.Ordinal);
+            int drop = days.Count - keepDays;
+            for (int i = 0; i < drop; i++) days.Remove(keys[i]);
+        }
+    }
+
+    // 纯逻辑：解析账本 JSON。空值返回空账本；非对象（数组/字符串/半截 JSON）标记 corrupted 并返回空账本，不抛异常。
+    static Dictionary<string, object> ParseLedger(string raw, out bool corrupted)
+    {
+        corrupted = false;
+        if (string.IsNullOrEmpty(raw)) return new Dictionary<string, object>();
+        var ledger = Obj(MiniJson.TryParse(raw));
+        if (ledger == null) { corrupted = true; return new Dictionary<string, object>(); }
+        return ledger;
+    }
+
+    static Dictionary<string, object> ReadLedger(StudyStore store, string key)
+    {
+        string raw = store.GetMeta(key);
+        bool corrupted;
+        return ParseLedger(raw, out corrupted);
+    }
+
+    // 把损坏的账本原文落到备份目录留证，便于人工恢复；文件名剔除 base64 中的非文件名字符。
+    static void BackupCorruptLedger(StudyStore store, string key, string raw)
+    {
+        try
+        {
+            if (store == null) return;
+            string dir = store.BackupDir;
+            Directory.CreateDirectory(dir);
+            StringBuilder safe = new StringBuilder();
+            foreach (char c in key ?? "")
+                safe.Append(char.IsLetterOrDigit(c) ? c : '_');
+            string stamp = DateTime.Now.ToString("yyyyMMdd_HHmmss_fff", CultureInfo.InvariantCulture);
+            string path = Path.Combine(dir, "usage_corrupt_" + safe + "_" + stamp + ".json");
+            File.WriteAllText(path, raw ?? "", new UTF8Encoding(false));
+        }
+        catch { /* 备份失败不得阻断空账本重建 */ }
+    }
+
+    static void LogWarn(string message)
+    {
+        try { System.Diagnostics.Trace.WriteLine("[StudyMoon AiBridge] " + message); Console.Error.WriteLine("[StudyMoon AiBridge] " + message); } catch { }
+    }
+
+    // 宽松布尔判定：兼容 boxed bool 与字符串 "true"/"1"/"yes"/"on"，缺省/其它值为 false。
+    static bool IsTruthyFlag(object v)
+    {
+        if (v == null) return false;
+        if (v is bool) return (bool)v;
+        string s = Convert.ToString(v, CultureInfo.InvariantCulture).Trim().ToLowerInvariant();
+        return s == "true" || s == "1" || s == "yes" || s == "on";
+    }
+
+    static string BalanceUrl(Endpoint ep)
+    {
+        // Only use fixed official endpoints on the same origin as the configured chat API.
+        // Never send credentials to a billing URL supplied from the WebView.
+        if (ep.Kind != "openai") return "";
+        string url = TrimUrl(ep.BaseUrl);
+        if (string.Equals(url, "https://api.deepseek.com", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(url, "https://api.deepseek.com/v1", StringComparison.OrdinalIgnoreCase))
+            return "https://api.deepseek.com/user/balance";
+        if (string.Equals(url, "https://openrouter.ai/api/v1", StringComparison.OrdinalIgnoreCase))
+            return "https://openrouter.ai/api/v1/credits";
+        return "";
+    }
+
+    static string ParseBalance(string json)
+    {
+        var reply = Obj(MiniJson.TryParse(json));
+        if (reply == null) return "";
+        var rows = reply.ContainsKey("balance_infos") ? reply["balance_infos"] as List<object> : null;
+        var amounts = new List<string>();
+        const NumberStyles number = NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint;
+        if (rows != null)
+        {
+            foreach (object row in rows)
+            {
+                string currency = S(Obj(row), "currency", "");
+                decimal amount;
+                if ((currency == "CNY" || currency == "USD") && decimal.TryParse(S(Obj(row), "total_balance", ""),
+                    number, CultureInfo.InvariantCulture, out amount))
+                    amounts.Add(currency + " " + amount.ToString(CultureInfo.InvariantCulture));
+            }
+        }
+        else if (reply.ContainsKey("data"))
+        {
+            var data = Obj(reply["data"]);
+            decimal credits, used;
+            if (decimal.TryParse(S(data, "total_credits", ""), number | NumberStyles.AllowExponent, CultureInfo.InvariantCulture, out credits)
+                && decimal.TryParse(S(data, "total_usage", ""), number | NumberStyles.AllowExponent, CultureInfo.InvariantCulture, out used))
+                amounts.Add((credits - used).ToString("0.00########", CultureInfo.InvariantCulture) + " credits");
+        }
+        return string.Join(" / ", amounts.ToArray());
+    }
+
+    public static Dictionary<string, object> Usage(StudyStore store, Dictionary<string, object> p)
+    {
+        var ai = store.LoadAi();
+        Endpoint ep = ResolveSaved(ai, null, null);
+        var res = new Dictionary<string, object>();
+        res["ok"] = true;
+        res["provider"] = ep.ProviderName; res["mode"] = ep.Mode; res["model"] = ep.Model;
+        res["local"] = ep.Local; res["paid"] = ep.Paid;
+        string url = BalanceUrl(ep);
+        res["balanceSupported"] = url.Length > 0;
+        res["balance"] = "";
+        res["balanceHint"] = url.Length > 0 ? "点击刷新查询余额" :
+            ep.Kind == "manual" || ep.Kind == "offline" ? "尚未连接模型" :
+            ep.Local ? "本机模型无云端余额" : "暂不支持余额查询，请查看服务商账单";
+        if (url.Length > 0 && p != null && IsTruthyFlag(p["refresh"]))
+        {
+            if (string.IsNullOrWhiteSpace(ep.ApiKey)) res["balanceHint"] = "请先在 AI 设置中填写密钥";
+            else try
+            {
+                string balance = ParseBalance(GetJson(url, ep.ApiKey, 6500));
+                res["balance"] = balance;
+                res["balanceHint"] = balance.Length == 0 ? "服务商未返回可识别的余额" : "";
+            }
+            catch (WebException ex)
+            {
+                using (var response = ex.Response as HttpWebResponse)
+                {
+                    int code = response == null ? 0 : (int)response.StatusCode;
+                    res["balanceHint"] = code == 401 || code == 403 ? "密钥无效或无余额查询权限" :
+                        code == 429 ? "查询过于频繁，请稍后重试" : "余额查询失败，请稍后重试";
+                }
+            }
+            catch { res["balanceHint"] = "余额查询失败，请稍后重试"; }
+        }
+        lock (usageGate)
+        {
+            string key = UsageKey(ep);
+            string rawLedger = store.GetMeta(key);
+            bool corrupted;
+            var ledger = ParseLedger(rawLedger, out corrupted);
+            if (corrupted)
+            {
+                BackupCorruptLedger(store, key, rawLedger);
+                usageWarnings.Add(key);
+                ledgerReset.Add(key);
+                LogWarn("用量账本损坏，已备份坏值并重建空账本：" + key);
+            }
+            foreach (string name in new string[] { "totalTokens", "inputTokens", "outputTokens", "requests", "missing" })
+                res[name] = Count(ledger, name);
+            var models = ledger.ContainsKey("models") ? Obj(ledger["models"]) : null;
+            var model = models != null && models.ContainsKey(ep.Model) ? Obj(models[ep.Model]) : null;
+            res["modelTokens"] = Count(model, "totalTokens");
+            if (ledgerReset.Contains(key)) res["ledgerReset"] = true;
+            if (usageWarnings.Contains(key)) res["usageWarning"] = "部分用量未能写入本机数据库";
+            // Today's per-day ledger: real recorded tokens since local midnight.
+            var days = ledger.ContainsKey("days") ? Obj(ledger["days"]) : null;
+            var day = days != null && days.ContainsKey(TodayKey()) ? Obj(days[TodayKey()]) : null;
+            long todayInput = Count(day, "inputTokens");
+            long todayOutput = Count(day, "outputTokens");
+            res["todayTokens"] = Count(day, "totalTokens");
+            res["todayInputTokens"] = todayInput;
+            res["todayOutputTokens"] = todayOutput;
+            res["todayRequests"] = Count(day, "requests");
+            res["todayMissing"] = Count(day, "missing");
+            decimal todayCost = EstimateCost(ep, todayInput, todayOutput);
+            res["todayCost"] = todayCost.ToString("0.00", CultureInfo.InvariantCulture);
+            decimal pin, pout; PriceFor(ep, out pin, out pout);
+            bool priced = pin > 0m || pout > 0m;
+            res["costSupported"] = priced;
+            res["costHint"] = ep.Local ? "本机模型，不产生费用" :
+                priced ? "按内置参考档位估算，账单以服务商为准" : "当前服务商未内置单价，花费按 0 计";
+        }
+        return res;
+    }
+
     // ---------------- legacy non-stream aiTask ----------------
 
     public static Dictionary<string, object> Task(StudyStore store, Dictionary<string, object> p)
     {
         Dictionary<string, object> ai = store.LoadAi();
+        string requestId = S(p, "requestId", "");
         string task = S(p, "task", "followup");
         string modeOverride = S(p, "mode", "");
         string modelOverride = S(p, "model", "");
@@ -484,16 +787,29 @@ static class AiBridge
         }
         if (string.IsNullOrEmpty(modelOverride)) ep.Model = TaskModel(ai, ep.Mode, modelKey, ep.Model);
         List<Dictionary<string, object>> messages = BuildMessages(p);
-        string error; string text = Complete(ep, messages, null, out error);
-        Dictionary<string, object> res = new Dictionary<string, object>();
-        if (text == null)
+        lock (gate) { if (!cancelled.ContainsKey(requestId)) cancelled[requestId] = false; }
+        try
         {
-            res["ok"] = false; res["error"] = error; res["provider"] = ep.ProviderName; res["model"] = ep.Model;
+            string error; string text = Complete(store, ep, messages, requestId, out error);
+            Dictionary<string, object> res = new Dictionary<string, object>();
+            if (text == null)
+            {
+                if (IsCancelled(requestId))
+                {
+                    res["ok"] = false; res["aborted"] = true; res["error"] = "已停止本次回答"; res["provider"] = ep.ProviderName; res["model"] = ep.Model;
+                    return res;
+                }
+                res["ok"] = false; res["error"] = error; res["provider"] = ep.ProviderName; res["model"] = ep.Model;
+                return res;
+            }
+            res["ok"] = true; res["text"] = text; res["provider"] = ep.ProviderName; res["model"] = ep.Model;
+            res["local"] = ep.Local; res["paid"] = ep.Paid; res["cost"] = ep.CostLabel;
             return res;
         }
-        res["ok"] = true; res["text"] = text; res["provider"] = ep.ProviderName; res["model"] = ep.Model;
-        res["local"] = ep.Local; res["paid"] = ep.Paid; res["cost"] = ep.CostLabel;
-        return res;
+        finally
+        {
+            lock (gate) { cancelled.Remove(requestId); active.Remove(requestId); }
+        }
     }
 
     static List<Dictionary<string, object>> BuildMessages(Dictionary<string, object> p)
@@ -550,7 +866,7 @@ static class AiBridge
         lock (gate) { cancelled[requestId] = false; }
         Thread t = new Thread(delegate()
         {
-            try { RunStream(ep, messages, requestId, web); }
+            try { RunStream(store, ep, messages, requestId, web); }
             catch (Exception ex) { Emit(web, requestId, "error", "", ep, ex.Message, false); }
             finally
             {
@@ -693,6 +1009,10 @@ static class AiBridge
         body["messages"] = NormalizeMessages(ep, messages);
         body["stream"] = stream;
         if (ep.Kind == "openai") body["temperature"] = 0.4;
+        if (stream && ep.Kind == "openai" && (ep.Mode == "ark" || ep.Mode == "deepseek" ||
+            ep.BaseUrl.StartsWith("https://api.openai.com/", StringComparison.OrdinalIgnoreCase) ||
+            ep.BaseUrl.StartsWith("https://dashscope.aliyuncs.com/", StringComparison.OrdinalIgnoreCase)))
+            body["stream_options"] = new Dictionary<string, object> { { "include_usage", true } };
 
         HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
         req.Method = "POST";
@@ -709,7 +1029,7 @@ static class AiBridge
         return req;
     }
 
-    static string Complete(Endpoint ep, List<Dictionary<string, object>> messages, string requestId, out string error)
+    static string Complete(StudyStore store, Endpoint ep, List<Dictionary<string, object>> messages, string requestId, out string error)
     {
         error = "";
         try
@@ -721,6 +1041,9 @@ static class AiBridge
             {
                 string body = sr.ReadToEnd();
                 Dictionary<string, object> d = Obj(MiniJson.TryParse(body));
+                var report = new TokenReport();
+                report.Observe(d);
+                report.Save(store, ep);
                 if (ep.Kind == "ollama")
                 {
                     Dictionary<string, object> msg = Obj(d != null && d.ContainsKey("message") ? d["message"] : null);
@@ -739,17 +1062,19 @@ static class AiBridge
         }
         catch (WebException we)
         {
-            if (IsCancelled(requestId)) { error = "已中断生成"; return null; }
+            if (IsCancelled(requestId)) { error = "已停止本次回答"; return null; }
             error = ReadErrorBody(we);
             return null;
         }
         catch (Exception ex) { error = ex.Message; return null; }
     }
 
-    static void RunStream(Endpoint ep, List<Dictionary<string, object>> messages, string requestId, WebView2 web)
+    static void RunStream(StudyStore store, Endpoint ep, List<Dictionary<string, object>> messages, string requestId, WebView2 web)
     {
         StringBuilder full = new StringBuilder();
         bool aborted = false;
+        var report = new TokenReport();
+        bool received = false;
         try
         {
             HttpWebRequest req = OpenStreamRequest(ep, messages, true);
@@ -757,6 +1082,7 @@ static class AiBridge
             using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
             using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
             {
+                received = true;
                 string line;
                 while ((line = sr.ReadLine()) != null)
                 {
@@ -769,6 +1095,7 @@ static class AiBridge
                         Dictionary<string, object> d = Obj(MiniJson.TryParse(line));
                         if (d != null)
                         {
+                            report.Observe(d);
                             Dictionary<string, object> msg = Obj(d.ContainsKey("message") ? d["message"] : null);
                             chunk = S(msg, "content", "");
                             bool done = d.ContainsKey("done") && d["done"] is bool && (bool)d["done"];
@@ -789,6 +1116,7 @@ static class AiBridge
                             if (line.StartsWith("{")) continue;
                             continue;
                         }
+                        report.Observe(d);
                         if (d.ContainsKey("error"))
                         {
                             string em = S(Obj(d["error"]), "message", Convert.ToString(d["error"]));
@@ -806,6 +1134,8 @@ static class AiBridge
                     }
                 }
             }
+            received = false;
+            report.Save(store, ep);
             if (aborted || IsCancelled(requestId))
                 Emit(web, requestId, "done", full.ToString(), ep, null, true);
             else
@@ -825,5 +1155,6 @@ static class AiBridge
         {
             Emit(web, requestId, "error", full.ToString(), ep, ex.Message, false);
         }
+        finally { if (received) report.Save(store, ep); }
     }
 }

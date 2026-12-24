@@ -61,7 +61,15 @@
               <span class="mc-priority" title="复习优先级评分">优先级 {{ priorityOf(m) }}</span>
               <span class="mc-time">{{ relDate(m.updatedAt || m.createdAt) }}</span>
             </div>
-            <h3 class="mc-title" @click="openMistakeModal(m)"><MathText :text="m.title || '未命名错题'" /></h3>
+            <h3
+              class="mc-title"
+              role="button"
+              tabindex="0"
+              :aria-label="'打开错题：' + (m.title || '未命名错题')"
+              @click="openMistakeModal(m)"
+              @keydown.enter="openMistakeModal(m)"
+              @keydown.space.prevent="openMistakeModal(m)"
+            ><MathText :text="m.title || '未命名错题'" /></h3>
             <p class="mc-question"><MathText :text="m.question || '（没有题目文字）'" /></p>
             <div class="mc-answers">
               <span class="ans-chip wrong"><b>我的答案</b><MathText :text="m.myAnswer || '—'" /></span>
@@ -340,6 +348,7 @@ function relDate(s) {
 .mc-time { margin-left: auto; font-size: 10px; color: var(--faint); }
 .mc-title { margin: 0 0 5px; font-size: 15px; font-weight: 750; color: var(--text); cursor: pointer; line-height: 1.4; }
 .mc-title:hover { color: var(--accent); }
+.mc-title:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
 .mc-question { margin: 0 0 8px; font-size: 12.5px; line-height: 1.68; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .mc-question :deep(.math-text) { display: inline; }
 .mc-answers { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }

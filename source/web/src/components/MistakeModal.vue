@@ -2,7 +2,7 @@
   <Teleport to="body">
     <Transition name="modal">
       <div v-if="m" class="modal-mask" @mousedown.self="closeMistakeModal">
-        <div class="modal mistake-modal" @keydown.esc="closeMistakeModal" @keydown.ctrl.enter.prevent="save">
+        <div ref="panelRef" class="modal mistake-modal" role="dialog" aria-modal="true" aria-label="错题编辑" @keydown.esc="closeMistakeModal" @keydown.ctrl.enter.prevent="save">
           <div class="modal-head">
             <div>
               <h3><NotebookPen :size="17" /> {{ isEdit ? '编辑错题' : '添加到错题本' }}</h3>
@@ -40,7 +40,7 @@
 
             <div v-if="profile" class="mm-subject-tip">
               <span class="mm-st-title"><Sparkles :size="12" />{{ m.subject }} · 学科检修提示</span>
-              <span v-if="audit.chapter" class="mm-st-ch">推断章节：<b>{{ audit.chapter }}</b></span>
+              <span v-if="auditChapter" class="mm-st-ch">推断章节：<b>{{ auditChapter }}</b></span>
               <p>{{ profile.tips.review }}</p>
               <small>可选章节：{{ chapterOptions.join(' / ') }}</small>
             </div>
@@ -123,9 +123,10 @@
 </template>
 
 <script setup>
-import { ref, computed } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { NotebookPen, X, Star, ImagePlus, Trash2, Save, ChevronDown, PenTool, Minimize2, Sparkles, Pin, PlayCircle, PauseCircle, RotateCcw } from 'lucide-vue-next'
 import { state, closeMistakeModal, saveMistake, deleteMistake, toast, openCanvas, resetMistakeProgress, confirmDialog, subjectList } from '../store.js'
+import { useDialogFocusTrap } from '../lib/focusTrap.js'
 import { SUBJECTS, SUBJECT_COLORS } from '../lib/doc.js'
 import { getSubjectProfile, subjectAudit, pickSubjectForText, chapterFor } from '../lib/subjects.js'
 import { isLeech, masteryLabel } from '../lib/review.js'
@@ -135,6 +136,17 @@ import MathText from './MathText.vue'
 import CanvasPreview from './CanvasPreview.vue'
 
 const m = computed(() => state.modals.mistake)
+const panelRef = ref(null)
+useDialogFocusTrap(panelRef, m)
+// 窗口级 Esc 监听：面板本身不可聚焦，仅靠面板 @keydown.esc 在焦点落在外部按钮时收不到事件
+// 与焦点陷阱协作：陷阱只拦 Tab 循环；Escape 由此 capture 监听收口，避免重复关闭 / 吞键
+function onKey(e) {
+  if (!m.value) return
+  if (e.isComposing) return
+  if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); closeMistakeModal() }
+}
+onMounted(() => window.addEventListener('keydown', onKey, true))
+onBeforeUnmount(() => window.removeEventListener('keydown', onKey, true))
 const subjectOptions = computed(() => {
   const names = subjectList.value.map(x => x.name)
   const cur = m.value && m.value.subject
@@ -147,6 +159,12 @@ const nextDue = computed(() => m.value ? formatDueDate(m.value.dueAt) : '')
 const profile = computed(() => m.value ? getSubjectProfile(m.value.subject || '其他') : null)
 const chapterOptions = computed(() => profile.value ? profile.value.chapters.map(c => c.chapter) : [])
 const audit = computed(() => subjectAudit((m.value && (m.value.question || m.value.title || '')) || ''))
+// subjectAudit 返回的 chapter 是 { chapter, tags, points } 对象，避免直接序列化出 JSON 字符串
+const auditChapter = computed(() => {
+  const c = audit.value && audit.value.chapter
+  if (!c) return ''
+  return typeof c === 'string' ? c : (c.chapter || '')
+})
 const reviewTimeText = computed(() => {
   const ms = Number((m.value && m.value.totalReviewMs) || 0)
   if (!ms) return '0 分'

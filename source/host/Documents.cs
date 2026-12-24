@@ -11,12 +11,15 @@ static class DocCenter
 {
     static readonly object Gate = new object();
     static readonly Dictionary<string, UploadState> Uploads = new Dictionary<string, UploadState>();
+    // 分片会话空闲 TTL：超过该时长无分片活动即判定失效并清理临时目录（绝不删除仍在活动的会话）
+    const int SessionTtlMinutes = 30;
 
     class UploadState
     {
         public string Id, DocId, Name, Ext, TempFile, FinalFile;
         public long Expected, Received;
         public FileStream Stream;
+        public DateTime LastActive;
     }
 
     static string DocsDir
@@ -50,13 +53,68 @@ static class DocCenter
     {
         string e = (raw ?? "").Trim().ToLowerInvariant();
         if (e.Length > 0 && e[0] != '.') e = "." + e;
-        if (e == ".pdf" || e == ".docx" || e == ".doc") return e;
+        if (e == ".pdf" || e == ".docx" || e == ".doc" ||
+            e == ".png" || e == ".jpeg" || e == ".jpg" || e == ".webp" || e == ".bmp") return e;
         return "";
     }
 
     static string Stamp()
     {
         return DateTime.Now.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+    }
+
+    static DocCenter() { try { CleanupOrphans(); } catch { } }
+
+    static void CleanupSessionDir(UploadState up)
+    {
+        if (up == null) return;
+        try { if (up.Stream != null) { up.Stream.Close(); up.Stream = null; } } catch { }
+        try { if (File.Exists(up.TempFile)) File.Delete(up.TempFile); } catch { }
+        try
+        {
+            string dir = Path.GetDirectoryName(up.TempFile);
+            if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir) && Directory.GetFiles(dir).Length == 0)
+                Directory.Delete(dir, true);
+        } catch { }
+    }
+
+    // 清扫超过 TTL 无活动的在内存会话并回收其临时目录；调用方在锁外执行目录删除
+    static void SweepExpiredSessions()
+    {
+        List<UploadState> expired = new List<UploadState>();
+        lock (Gate)
+        {
+            DateTime cutoff = DateTime.Now.AddMinutes(-SessionTtlMinutes);
+            foreach (KeyValuePair<string, UploadState> kv in Uploads)
+                if (kv.Value != null && kv.Value.LastActive < cutoff) { expired.Add(kv.Value); Uploads.Remove(kv.Key); }
+        }
+        foreach (UploadState up in expired) CleanupSessionDir(up);
+    }
+
+    // 启动时清理上次异常退出遗留的 upload.part 孤儿目录（进行中的会话目录受 Uploads 保护）
+    static void CleanupOrphans()
+    {
+        try
+        {
+            if (!Directory.Exists(DocsDir)) return;
+            foreach (string dir in Directory.GetDirectories(DocsDir))
+            {
+                string docId = Path.GetFileName(dir);
+                bool active = false;
+                lock (Gate)
+                {
+                    foreach (KeyValuePair<string, UploadState> kv in Uploads)
+                        if (kv.Value != null && kv.Value.DocId == docId) { active = true; break; }
+                }
+                if (active) continue;
+                bool hasPart = File.Exists(Path.Combine(dir, "upload.part"));
+                bool hasFinal = Directory.GetFiles(dir, "original.*").Length > 0;
+                if (hasPart && !hasFinal)
+                {
+                    try { Directory.Delete(dir, true); } catch { }
+                }
+            }
+        } catch { }
     }
 
     static string NewId()
@@ -229,7 +287,7 @@ static class DocCenter
     static Dictionary<string, object> CreateFromLocalFile(string file, string displayName)
     {
         string ext = SafeExt(Path.GetExtension(file));
-        if (ext.Length == 0) return Fail("仅支持 PDF 与 Word（.pdf / .docx / .doc）文件");
+        if (ext.Length == 0) return Fail("请选择 PDF、Word 或照片（JPG、PNG、WebP、BMP）");
         string id = NewId();
         string dir = Path.Combine(DocsDir, id);
         Directory.CreateDirectory(dir);
@@ -290,8 +348,8 @@ static class DocCenter
         {
             using (OpenFileDialog d = new OpenFileDialog())
             {
-                d.Title = "导入 PDF / Word 资料";
-                d.Filter = "PDF 与 Word 资料|*.pdf;*.docx;*.doc|PDF 文档|*.pdf|Word 文档|*.docx|旧版 Word 文档|*.doc|所有文件|*.*";
+                d.Title = "导入照片、PDF 或 Word 资料";
+                d.Filter = "全部学习资料|*.pdf;*.docx;*.doc;*.png;*.jpg;*.jpeg;*.webp;*.bmp|照片与截图|*.png;*.jpg;*.jpeg;*.webp;*.bmp|PDF 文档|*.pdf|Word 文档|*.docx;*.doc";
                 d.Multiselect = true;
                 if (d.ShowDialog(source != null && source.Visible ? source : App.MainWin) != DialogResult.OK) { res["canceled"] = true; return res; }
                 List<object> items = new List<object>();
@@ -319,7 +377,7 @@ static class DocCenter
             string name = Path.GetFileName(MiniJson.Str(p, "name", "未命名"));
             if (name.Length == 0) name = "未命名";
             string ext = SafeExt(Path.GetExtension(name));
-            if (ext.Length == 0) return Fail("仅支持 PDF 与 Word（.pdf / .docx / .doc）文件");
+            if (ext.Length == 0) return Fail("请选择 PDF、Word 或照片（JPG、PNG、WebP、BMP）");
             string id = NewId();
             string dir = Path.Combine(DocsDir, id);
             Directory.CreateDirectory(dir);
@@ -332,7 +390,9 @@ static class DocCenter
             up.FinalFile = Path.Combine(dir, "original" + ext);
             up.Expected = 0;
             try { if (p.ContainsKey("size")) up.Expected = Convert.ToInt64(p["size"], CultureInfo.InvariantCulture); } catch { }
-            up.Stream = new FileStream(up.TempFile, FileMode.Create, FileAccess.Write, FileShare.Read);
+            up.LastActive = DateTime.Now;
+            SweepExpiredSessions();
+            up.Stream = new FileStream(up.TempFile, FileMode.Create, FileAccess.Write, FileShare.Read, 1 << 20);
             lock (Gate) Uploads[up.Id] = up;
             Dictionary<string, object> res = Ok();
             res["uploadId"] = up.Id;
@@ -344,24 +404,41 @@ static class DocCenter
 
     public static Dictionary<string, object> UploadChunk(Dictionary<string, object> p)
     {
+        string upId = "";
+        UploadState up = null;
         try
         {
-            string upId = MiniJson.Str(p, "uploadId", "");
-            UploadState up = null;
+            upId = MiniJson.Str(p, "uploadId", "");
+            SweepExpiredSessions();
             lock (Gate) Uploads.TryGetValue(upId, out up);
-            if (up == null || up.Stream == null) return Fail("上传会话已失效，请重新拖入文件");
+            if (up == null || up.Stream == null)
+            {
+                Dictionary<string, object> dead = Fail("上传会话已失效，请重新拖入文件");
+                dead["aborted"] = true;
+                return dead;
+            }
             string b64 = MiniJson.Str(p, "dataBase64", "");
             if (b64.Length == 0) return Fail("缺少分片数据");
             byte[] data = Convert.FromBase64String(b64);
             if (up.Received + data.Length > 360L * 1024 * 1024) return Fail("文件超过 360MB 上限");
             up.Stream.Write(data, 0, data.Length);
-            up.Stream.Flush();
+            // V12.0.0：分片写入交给 1MB FileStream 缓冲与 UploadFinish 的 Flush 落盘，避免每片强制 flush 拖慢大文件上传。
             up.Received += data.Length;
+            up.LastActive = DateTime.Now;
             Dictionary<string, object> res = Ok();
             res["received"] = up.Received;
             return res;
         }
-        catch (Exception ex) { return Fail(ex.Message); }
+        catch (Exception ex)
+        {
+            // 分片解码/写入失败时会话作废并释放句柄，避免后续分片在错误偏移上追加
+            try { if (up != null && up.Stream != null) { up.Stream.Close(); up.Stream = null; } } catch { }
+            lock (Gate) Uploads.Remove(upId);
+            if (up != null) CleanupSessionDir(up);
+            Dictionary<string, object> dead = Fail(ex.Message);
+            dead["aborted"] = true;
+            return dead;
+        }
     }
 
     public static Dictionary<string, object> UploadFinish(Dictionary<string, object> p)
@@ -369,12 +446,24 @@ static class DocCenter
         string upId = MiniJson.Str(p, "uploadId", "");
         UploadState up = null;
         lock (Gate) Uploads.TryGetValue(upId, out up);
-        if (up == null) return Fail("上传会话已失效");
+        if (up == null)
+        {
+            Dictionary<string, object> dead = Fail("上传会话已失效");
+            dead["aborted"] = true;
+            return dead;
+        }
         lock (Gate) Uploads.Remove(upId);
         try
         {
             if (up.Stream != null) { up.Stream.Flush(); up.Stream.Close(); up.Stream = null; }
-            if (up.Received <= 0) return Fail("文件内容为空");
+            if (up.Received <= 0) { CleanupSessionDir(up); Dictionary<string, object> empty = Fail("文件内容为空"); empty["aborted"] = true; return empty; }
+            if (up.Expected > 0 && up.Received != up.Expected)
+            {
+                CleanupSessionDir(up);
+                Dictionary<string, object> incomplete = Fail("上传不完整：期望 " + up.Expected + " 字节，实际 " + up.Received + " 字节，请重新拖入文件");
+                incomplete["aborted"] = true;
+                return incomplete;
+            }
             string ext = up.Ext;
             string final = up.FinalFile;
             string warning = "";
@@ -424,7 +513,9 @@ static class DocCenter
         }
         catch (Exception ex)
         {
-            foreach (UploadState u in Uploads.Values) { try { if (u.Stream != null) u.Stream.Close(); } catch { } }
+            // 仅清理当前失败会话；其他并发在传会话不受影响
+            try { if (up != null && up.Stream != null) { up.Stream.Close(); up.Stream = null; } } catch { }
+            if (up != null) CleanupSessionDir(up);
             return Fail(ex.Message);
         }
     }

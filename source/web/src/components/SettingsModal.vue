@@ -4,7 +4,7 @@
       <div v-if="open" class="sm-mask" @pointerdown.self="close">
         <div class="sm-panel card">
           <header class="sm-head">
-            <div class="sm-title"><span class="sm-title-ico"><Settings :size="16" /></span><div><h2>设置</h2><p>StudyMoon V11.3.0 · 星月学习工作台</p></div></div>
+            <div class="sm-title"><span class="sm-title-ico"><Settings :size="16" /></span><div><h2>设置</h2><p>StudyMoon V12.1.0 · 星月学习工作台</p></div></div>
             <button class="icon-btn" title="关闭 (Esc)" @click="close"><X :size="17" /></button>
           </header>
           <div class="sm-main">
@@ -224,10 +224,15 @@
                 </div>
               </section>
 
-              <!-- 模型内核 V10.2.1-M -->
+              <!-- 桌宠 / 悬浮球 -->
+              <section v-else-if="tab === 'pet'">
+                <PetSettings />
+              </section>
+
+              <!-- 模型内核 V12.1.0 -->
               <section v-else-if="tab === 'models'" class="mc-tab">
-                <h3 class="sc-h">模型内核总览（V11.0）</h3>
-                <p class="sc-p">V10.9-M 安全加固发布版：API Key 采用 Windows DPAPI 加密存储，WebView2 禁用 DevTools / 远程调试 / 自动填充并锁定本地导航与消息来源，发布构建注入严格 CSP，内置识别网关加入会话令牌与来源校验，备份恢复加入 ZIP 越界与体积防护，远程接口强制 HTTPS 且禁止重定向。V10.7-M 体验升级：新增学习时间可视化（每日/分类/小时历史、目标环、6 类占比、7/14/30 天堆叠趋势与 24 小时节律）、可折叠学习小窗与可拖动缩放画板小窗、全局图片灯箱及错题/收集箱/学习卡片小窗批注联动；新手引导扩展为 6 步、界面导览扩展为 11 步，并补齐全局卡片/按钮/表单/滚动条等表面层次与交互细节。V10.6.1-M 全局公式渲染补丁：把公式/化学式/上下标识别抽成统一只读渲染管线（MathText.vue + lib/mathtext.js renderReadableHtml），截图窗口的系统/外部 OCR 对照原文、外部公式候选与“建议改为”、截图摘要、AI 助手普通正文与用户消息、侧栏/顶栏/首页/搜索/历史/复习/错题/设置测试台/画板候选/学习卡片全部统一渲染；可编辑标题增加实时公式预览；AI 输出与输入原文不被改写。V10.6-M 的识别链路升级（外部引擎根地址补全、外部 OCR 优先 + 增强图、系统/外部 OCR 对照切换、外部公式候选、外部增强重识别、存疑暂停提交、RapidOCR/PaddleOCR 与 setup_service.py）全部保留。</p>
+                <h3 class="sc-h">模型内核总览（V12.1.0）</h3>
+                <p class="sc-p">当前内核由 M1 文字与版面识别、M2 数学与化学公式识别、M3 手写内容识别、M4 学习行为模型、M5 笔记整理与知识关联、M6 多模型置信度融合构成，下方实时展示模型中心、融合反馈、行为模型、引擎缓存统计与后台任务状态。V12.1.0：本地 PP-OCRv6（PaddleOCRSharp 6.2.0，PP-OCRv6 medium 高精度 → small → v4 回退）升级为全部 OCR 入口的主引擎（资料库扫描 PDF、截图、Alt+Q 摘录、拍照文档、PDF 单页），单遍识别正常即直接采用；仅 v6 失败/空/乱码率超阈值时才回退 Windows OCR 多版本；外部 OCR 降为对照/兜底（默认不再优先，仅在 v6 异常、手动重识别或显式开启对照时调用），三档模式均以本地 PP-OCRv6 为主。V12.0.0 起已具备扫描 PDF 本地 PP-OCRv6、DeepSeek 文本纠错与公式 LaTeX 化、大文件导入提速、界面流畅度优化与解题原题照片默认收起。V11.11 起总结/整理支持图文联合分析、逐题隔离、长文分段与图文一致性校验，不一致结果带提示重试一次，仍不通过则不写入笔记。</p>
                 <div class="mc-grid">
                   <div v-for="m in (modelCenter.modules || [])" :key="m.id" class="mc-mod" :class="{ ok: modLive(m) && m.id !== 'M4', partial: m.id === 'M4' }">
                     <div class="mc-mod-head"><span class="mc-id">{{ m.id }}</span><b>{{ m.name }}</b><em>{{ modTag(m) }}</em></div>
@@ -249,9 +254,11 @@
                     <div v-if="modelCenter.recognition && modelCenter.recognition.mode" class="rec-policy">
                       <span class="rec-chip">当前：{{ modelCenter.recognition.modeLabel }}</span>
                       <span class="rec-chip">OCR 最多 {{ modelCenter.recognition.maxOcrPasses }} 次</span>
-                      <span class="rec-chip">外部 OCR：{{ modelCenter.recognition.useExternalOcr ? '启用' : '关闭' }}</span>
-                      <span class="rec-chip" data-testid="rec-priority-chip">外部 OCR 优先：{{ modelCenter.recognition.externalOcrPriority === false ? '关闭' : '开启' }}</span>
+                      <span class="rec-chip">外部 OCR：{{ modelCenter.recognition.useExternalOcr ? '已配置（仅对照/兜底调用）' : '未配置/关闭' }}</span>
+                      <span class="rec-chip" data-testid="rec-priority-chip">OCR 主引擎：本地 PP-OCRv6 · 外部 OCR：{{ modelCenter.recognition.externalOcrPriority === true ? '对照开启' : '按需兜底（默认）' }}</span>
                       <span class="rec-chip">公式复核：{{ modelCenter.recognition.formulaReview ? '启用' : '关闭' }}</span>
+                      <span class="rec-chip" data-testid="rec-global-chip">全局公式 / LaTeX：{{ recGlobalFormula ? '开启（自动择优 + 降级）' : '关闭' }}</span>
+                      <span class="rec-chip" data-testid="rec-normalize-chip">LaTeX 规范化：{{ recNormalizeLatex ? '开启' : '关闭' }}</span>
                       <span class="rec-chip">AI 纠错：{{ modelCenter.recognition.aiCorrection ? '允许（需手动触发）' : '关闭' }}</span>
                       <span class="rec-chip">视觉间隔：{{ (Number(modelCenter.recognition.visionIntervalMs) || 0) / 1000 }} 秒/帧</span>
                     </div>
@@ -265,9 +272,17 @@
                     </table>
                     <label class="mc-check rec-priority">
                       <input v-model="recExternalOcrPriority" type="checkbox" data-testid="rec-ext-priority" @change="saveRecognition" />
-                      外部 OCR 优先：配置外部引擎后，均衡/高精度模式直接调用外部 OCR，并保留系统 OCR 作为可切换对照；关闭后仅在低质量截图或高精度模式下才调用外部 OCR
+                      外部 OCR 对照（默认关闭）：本地 PP-OCRv6 始终为主引擎；开启后即使 PP-OCRv6 识别正常，也在均衡/高精度模式调用已配置的外部 OCR 作为可切换对照候选（不抢占主结果）；关闭时仅在 PP-OCRv6 失败/空/乱码率过高，或点击「外部增强重识别」时才调用外部 OCR 作兜底
                     </label>
-                    <div class="mc-muted">三档模式只调整本地 OCR 次数、增强力度、外部引擎调用与视觉/行为检测频率。AI 纠错仅标记“允许用户手动触发复核”，不会自动调用付费接口；原文永不被自动改写。</div>
+                    <label class="mc-check rec-priority">
+                      <input v-model="recGlobalFormula" type="checkbox" data-testid="rec-global-formula" @change="saveRecognition" />
+                      全局公式 / LaTeX 识别（默认开启）：截图、问 AI、PDF 页、文档解析、手写、错题本等任何入口都走同一套策略，按 外部公式引擎 → 本地引擎 → 系统 OCR 自动择优；任一环超时 / 未配置 / 返回空 / 乱码时自动降级并保留已有文本，输出统一规范化 LaTeX（\frac、cases、上下标、单位 Å / °、化学式电荷）。
+                    </label>
+                    <label class="mc-check rec-priority">
+                      <input v-model="recNormalizeLatex" type="checkbox" data-testid="rec-normalize-latex" @change="saveRecognition" />
+                      统一 LaTeX 规范化（默认开启）：分式自动转 \frac、分段函数转 cases、上下标、单位 Å / ° 与化学式离子电荷统一规范化；关闭后只做识别，不再对公式 / LaTeX 串做规范化。
+                    </label>
+                    <div class="mc-muted">三档模式均以本地 PP-OCRv6 为主引擎，只调整异常回退时 Windows OCR 次数、增强力度、外部引擎对照/兜底与视觉/行为检测频率。轻量模式下若已配置外部公式引擎，全局开关开启时也会自动择优调用，失败自动降级并保留已有文本；外部 OCR / 版面引擎在轻量模式仍保持关闭。AI 纠错仅标记“允许用户手动触发复核”，不会自动调用付费接口；原文永不被自动改写。</div>
                   </div>
                   <div class="mc-card">
                     <div class="mc-row"><label>外部识别引擎（本地 HTTP JSON · 可选）</label><span class="mc-hint">内置本地网关自动配置，离线可用</span></div>
@@ -290,7 +305,8 @@
                       <span v-if="recNotice" class="mc-hint" style="color:var(--mint)">{{ recNotice }}</span>
                       <span v-if="recAutoNotice" class="mc-hint" style="color:var(--mint)">{{ recAutoNotice }}</span>
                     </div>
-                    <div class="mc-muted">地址可填完整端点（…/ocr），也可只填服务根地址（如 http://127.0.0.1:8767），宿主会自动补全 /ocr、/layout、/formula、/handwriting、/embed。探活会显示引擎版本、能力与模型状态；外部 OCR 结果与系统 OCR 结果会同时保留，可在截图窗口一键对照切换，外部公式候选也可直接采用。外部服务安装：直接点下方搭配卡片的「一键下载并应用」，会自动下载运行时/依赖/模型并启动服务；高级用户也可在 source/services 运行 <code>python service_installer.py --profile balanced</code>。</div>
+                    <div class="mc-muted">地址可填完整端点（…/ocr），也可只填服务根地址（如 http://127.0.0.1:8767），宿主会自动补全 /ocr、/layout、/formula、/handwriting、/embed。探活会显示引擎版本、能力与模型状态；本地 PP-OCRv6 为主结果，外部 OCR（仅异常/手动/显式开启对照时调用）与 Windows OCR 兜底结果会同时保留为可切换对照候选，外部公式候选也可直接采用。外部服务安装：直接点下方搭配卡片的「一键下载并应用」，会自动下载运行时/依赖/模型并启动服务；高级用户也可在 source/services 运行 <code>python service_installer.py --profile balanced</code>。</div>
+                    <div class="mc-muted">识别链路边界：本地 PP-OCRv6 高精度模型（PP-OCRv6 medium，库自带 small / v4 兼容回退）现在是**所有 OCR 入口**的主引擎：资料库扫描 PDF 批量 fast 链路、截图、Alt+Q 摘录、拍照文档、PDF 单页均先跑本地 PP-OCRv6；仅 v6 失败/空/乱码率超阈值时回退 Windows OCR 多版本，再必要时由外部 OCR 兜底。外部 8767 服务的 OCR 为 RapidOCR PP-OCRv4 ONNX / 旧版 PaddleOCR，模型代际早于本地 PP-OCRv6，仅作对照/兜底。</div>
                   </div>
                 </div>
 
@@ -807,11 +823,11 @@
               <section v-else>
                 <div class="about-hero">
                   <div class="ah-logo"><Moon :size="26" /></div>
-                  <div><h2>StudyMoon V11.0</h2><p>星月陪学 · AI 智能学习工作台（笔记页面直接手绘 · 独立画板选择 · 无限画布底图同步缩放 · 资料库 PDF / Word 与外部模型智能切题 · 题目与纯知识点区分 · 自定义学科与拖拽归类 · 按学习阶段默认分类 · 版本更新公告）</p></div>
-                  <span class="ah-ver">11.0</span>
+                  <div><h2>StudyMoon V12.1.0</h2><p>星月陪学 · AI 智能学习工作台（笔记页面直接手绘 · 独立画板选择 · 无限画布底图同步缩放 · 资料库 PDF / Word 与外部模型智能切题 · 题目与纯知识点区分 · 自定义学科与拖拽归类 · 按学习阶段默认分类 · 版本更新公告）</p></div>
+                  <span class="ah-ver">12.1.0</span>
                 </div>
                 <div class="ob-replay card-glass" style="margin-bottom:12px">
-                  <div class="ob-replay-item"><div><b>V11.0 更新公告</b><small>查看资料库 PDF / Word 与外部模型智能切题、笔记内直接手绘、画板无限画布修复、题目/知识点区分、自定义学科拖拽归类与阶段默认分类等更新内容</small></div><button class="btn sm primary" data-testid="settings-open-whatsnew" @click="openAnnouncement"><Sparkles :size="12" />查看公告</button></div>
+                  <div class="ob-replay-item"><div><b>V12.1.0 更新公告</b><small>查看本地 PP-OCRv6 升级为全入口主引擎、外部 OCR 降为对照/兜底、三档识别策略与设置文案同步等更新内容</small></div><button class="btn sm primary" data-testid="settings-open-whatsnew" @click="openAnnouncement"><Sparkles :size="12" />查看公告</button></div>
                 </div>
                 <h3 class="sc-h">新手引导与界面速览</h3>
                 <div class="ob-replay card-glass">
@@ -866,16 +882,18 @@ import { LOCAL_LLM_PROFILES, LOCAL_LLM_SETUP, saveLocalLlmProfile, loadLocalLlmP
 import { call } from '../lib/bridge.js'
 import { renderTex } from '../lib/tex.js'
 import MathText from './MathText.vue'
+import PetSettings from './PetSettings.vue'
 
 const TABS = [
   { id: 'appear', label: '外观与动效', icon: Palette },
   { id: 'edit', label: '编辑与布局', icon: FileText },
   { id: 'study', label: '学习检测', icon: Clock3 },
+  { id: 'pet', label: '桌宠 / 悬浮球', icon: Moon },
   { id: 'models', label: '模型内核', icon: Cpu },
   { id: 'shortcuts', label: '快捷键', icon: Keyboard },
   { id: 'ai', label: 'AI 模型', icon: Bot },
   { id: 'data', label: '数据与迁移', icon: Database },
-  { id: 'about', label: '关于 V11', icon: Info }
+  { id: 'about', label: '关于 V12', icon: Info }
 ]
 function stageHint(st) {
   const g = stageGroupOf(st)
@@ -932,7 +950,18 @@ const ROADMAP = [
   { stage: 'V10.6-M', title: '识别链路与外部库升级：根地址自动补全端点、外部 OCR 优先与增强图、系统/外部 OCR 对照切换、外部公式候选一键采用、外部增强重识别、存疑暂停提交、RapidOCR/PaddleOCR 适配与安装助手', state: 'done', tag: '已完成' },
   { stage: 'V10.6.1-M', title: '全局公式与上下标渲染适配：统一 MathText 渲染管线覆盖截图对照/外部公式候选/AI 正文与消息/侧栏/顶栏/首页/搜索/历史/复习/错题/设置测试台/画板候选/学习卡片，并支持标题输入实时公式预览', state: 'done', tag: '已完成' },
   { stage: 'V10.9-M', title: '安全加固发布版：API Key DPAPI 加密存储、WebView2 禁用 DevTools 与远程调试、导航/消息来源锁定、严格 CSP、本地网关会话令牌与来源校验、ZIP 安全解压、远程接口强制 HTTPS 与 TLS 1.2', state: 'done', tag: '已完成' },
-  { stage: 'V11.3.0', title: '全面体验优化：全站原生确认/输入框升级为应用内统一弹窗（键盘可达、危险态、焦点回归）；刷题新增答题卡总览与快速跳题、A–H/1–8 选选项、Enter 提交、方向键切题、R/Space 显隐答案、空答案防护与防重复提交；修复作答后无法隐藏参考答案；补齐 Ctrl+, 设置快捷键、启动页动态版本、Toast 悬停暂停与无障碍播报、右键菜单异步异常提示', state: 'done', tag: '当前版本' },
+  { stage: 'V12.1.0', title: '本地 PP-OCRv6 升级为全入口主引擎：截图 / Alt+Q 摘录 / 拍照文档 / PDF 单页 / 资料库扫描 PDF 均先跑 PP-OCRv6 medium→small→v4（非空且乱码率正常即直接采用），失败/空/乱码才回退 Windows OCR 多版本；外部 OCR 降为对照/兜底且默认不再优先，保留外部对照候选可切换；三档模式矩阵、识别设置说明与保存提示同步更新', state: 'done', tag: '当前版本' },
+  { stage: 'V12.0.0', title: '扫描 PDF 批量 fast 链路接入本地 PaddleOCRSharp 6.2.0（PP-OCRv6 medium 高精度），缺模型/失败自动回退 Windows OCR；已链接外部模型时对 OCR 文本分批纠错并公式 LaTeX 化；大文件导入提速与界面流畅度：4MB 切片异步上传 / 宿主文件缓冲 / 分片读取增大 / 解析进度节流与主线程让出 / 学科审计复用 / 大纲与整理清单渐进渲染；解题模式默认收起原题目照片，保留展开与点击放大入口', state: 'done', tag: '已发布' },
+  { stage: 'V11.11.0', title: '总结/整理图文错配 P0 修复（有 OCR 也发原图、原题保护、逐题隔离、长文分段、一致性校验）、提问浮窗迷你/折叠/自适应、喂食冷却失败不播成功、五零食数值与库存闭环、行走转身停步与吃零食动画', state: 'done', tag: '已发布' },
+  { stage: 'V11.10.0', title: '真实皮肤移植与分层窗口：13 套桌宠皮肤——原版蓝鲸三视图 + 8 色 dsh-pet-indesktop 独立插画（深海蓝 / 樱花粉 / 薄荷绿 / 暮光紫 / 焦糖金 / 雪白银 / 墨黑 / 余烬红）+ 3 套 jyn 女仆鲸鱼娘 + 狗尾巴草 13 轨帧动画；桌宠窗口升级分层窗口逐像素透明与边缘抗锯齿；旧 amber 存档自动迁移至 caramel，未知皮肤回退原版', state: 'done', tag: '已发布' },
+  { stage: 'V11.9.0', title: '桌宠工作室皮肤改版：原版蓝鲸 / 樱花粉 / 薄荷青 / 琥珀金四款配色一键切换并实时预览；移除旧信息气泡（余额 / 用量 / 学习 / 台词轮播与刷新频率）与冗余形态、头像上传 UI；缩放三档对齐 dafeiyu-pet（小 ≈187px / 中 ≈238px / 大 ≈306px），新增鼠标穿透与开机自启；右键菜单对齐上游（模式 / 大小 / 皮肤 / 设置 Key / 查看天气 / 显示隐藏 / 回到屏幕内 / 鼠标穿透 / 窗口置顶 / 开机自启 / 退出）；保留提问入口、专注番茄钟、四维养成、学习寄语与本地皮肤包扩展', state: 'done', tag: '已发布' },
+  { stage: 'V11.8.0', title: '鲸鱼娘完整功能对齐 dafeiyu-pet：三模式（自由散步 / 跟随鼠标 / 原地待着）；双击零食盘 5 种食物与专属台词，单击、拖拽、说句话均有对应反应；思维链心声以灰色斜体气泡呈现；上游风格白底圆角 + 尾巴气泡；转向交叉淡化、加减速惯性与待机小动作；接入 wttr.in 天气查询，CPU / 内存 / GPU 温度过高时鲸鱼娘气泡提醒', state: 'done', tag: '已发布' },
+  { stage: 'V11.7.0', title: '鲸鱼娘·大肥鱼形态：MIT 许可移植自 GitHub 1190fasheqi/dafeiyu-pet 的正面 / 侧面 / 背面透明三视图，作为默认形态；待机自由散步并按朝向切换三视图，摸头蹦跳、吃白饭、睡觉 Zzz、专注、被甩晕等随状态动作；旧存档 classic 自动迁移到 whale，原经典悬浮球 / 迷你胶囊 / 圆月团子 / 专注进度环四形态仍可手动切换；新增「自由散步」偏好开关（默认开启）', state: 'done', tag: '已发布' },
+  { stage: 'V11.6.1', title: '高 DPI 与桌宠轮廓修复：桌宠四形态、信息气泡与命中区域按系统缩放（DeviceDpi / 96）等比放大，修复 150% 等高分屏下桌宠偏小、气泡多行文字重叠的排版问题；修复桌宠窗口轮廓并集计算，消除经典悬浮球 / 圆月团子中心透明空洞、头像不显示与中心点击穿透', state: 'done', tag: '已发布' },
+  { stage: 'V11.6.0', title: '桌宠工作室全面升级：四种形态（经典悬浮球 / 迷你胶囊 / 圆月团子 / 专注进度环）与实时预览；摸头、喂饭计数、拎起甩飞与边缘磁吸、专注番茄钟（5–120 分钟）、四维养成（心情 / 精力 / 饱腹 / 亲密度）、全屏自动隐藏与省电降帧、7 场景自定义台词与离线敏感词检查、本地皮肤包导入、多行信息气泡与五态降级；宿主桌宠窗体拆分为 15 个模块并新增 16 个 RPC，414 条纯逻辑断言、37 项界面冒烟与 WinMD 编译全部通过', state: 'done', tag: '已完成' },
+  { stage: 'V11.5.0', title: '桌宠信息气泡与全局公式识别：悬浮球气泡显示模型余额 / 今日已用与花费 / 学习计时并支持自定义头像；识别策略全局化（外部公式引擎 → 本地引擎 → 系统 OCR 自动择优与无损降级），LaTeX 归一化覆盖 Å / 分式 / 分段函数 / 离子电荷并修复单位斜杠与日期误伤；全应用全链路审计修复 70+ 处 UI、交互、数据与性能问题', state: 'done', tag: '已完成' },
+  { stage: 'V11.4.1', title: '更顺手的 AI 浮窗与批注画板：AI 解题窗可拖动 / 缩放 / 收起 / 停止回答；批注画板长图自适应、原题与书写视图聚焦、直接拖入多张参考图；独立窗口记住位置与大小', state: 'done', tag: '已完成' },
+  { stage: 'V11.3.0', title: '全面体验优化：全站原生确认/输入框升级为应用内统一弹窗（键盘可达、危险态、焦点回归）；刷题新增答题卡总览与快速跳题、A–H/1–8 选选项、Enter 提交、方向键切题、R/Space 显隐答案、空答案防护与防重复提交；修复作答后无法隐藏参考答案；补齐 Ctrl+, 设置快捷键、启动页动态版本、Toast 悬停暂停与无障碍播报、右键菜单异步异常提示', state: 'done', tag: '历史版本' },
   { stage: 'V11.2.0', title: '多维学习场景识别：进程 + 浏览器地址栏域名/路径/搜索词 + 标题 + 自定义规则联合判定；AI 对话站点/客户端归入 AI 学习问答，学习通/MOOC/知网/arXiv/IEEE/LeetCode/菜鸟教程/教育域名/B站课堂/公开课归入学习网页，微信/QQ/飞书/钉钉等聊天、网页浏览、工作办公、娱乐游戏不再计入学习时长；设置页新增识别依据诊断、自定义规则与当前窗口快选，时间视图新增学习网页明细与今日非学习场景停留', state: 'done', tag: '历史版本' },
   { stage: 'V11.1.0', title: '全站右键菜单与快捷交互：放开默认右键并重做统一菜单 UI；笔记格式与页面操作、资料阅读/PDF 缩放、刷题题干与选项、草稿纸、手写画板、错题本、侧栏笔记/文件夹/学科/标签、AI 回答及所有输入框均提供场景化菜单；菜单支持图标/说明/快捷键/勾选/禁用/危险态、↑↓ Enter Esc 键盘导航与边缘翻转', state: 'done', tag: '历史版本' },
   { stage: 'V11.0.9', title: '阅读位置记忆：笔记按篇记住滚动位置；资料按份记住阅读/刷题/整理模式、页码、缩放、当前题目与滚动断点，刷题按题分别记忆；左侧栏折叠与滚动、错题本筛选排序搜索、时间视图区间与模式、工作区页面与筛选记忆；首页新增「继续上次资料」', state: 'done', tag: '已完成' },
@@ -941,9 +970,7 @@ const ROADMAP = [
   { stage: 'V11.0.6', title: '悬浮草稿板与刷题流程优化：草稿板可拖动、可缩放，支持吸附回题目下方或拖出悬浮；位置、大小、吸附状态与开合全局记忆；切到下一题停在原位并显示空白草稿，切回上一题恢复该题笔迹；作答完成后结果区左侧提供醒目的「下一题」按钮', state: 'done', tag: '已完成' },
   { stage: 'V11.0.5', title: '刷题判分与重新整理修复：选择题答案强制归一为选项字母，AI 长推导不再写入答案位；作答后重新整理自动按原作答重判并同步错题本；AI 未给出选项字母自动二次追问；旧资料坏答案与错误进度自动修复', state: 'done', tag: '已完成' },
   { stage: 'V11.0.4', title: '全面巡检稳定性修复：存在文件夹时左侧导航崩溃、自动保存竞态与切笔记丢最后一笔 / 串写、删除笔记后标题与重启选中错位、删除文件夹撤销残留、备份漏存未保存内容、拖入资料遮罩卡住、失焦切后台前自动保存；补齐折叠图标导入', state: 'done', tag: '已完成' },
-  { stage: 'V11.0', title: '笔记页面直接手绘（铅笔/钢笔/荧光笔/橡皮/撤销/清空）与独立画板选择 UI；修复无限画布+底图随世界坐标缩放平移；资料库 PDF / Word 与外部模型智能切题（失败自动回退本地、题目识别模型槽位）；整理页滚动修复、答案解析同步刷题页、刷题页单题/全部整理与草稿画笔；题目/纯知识点自动识别与手动切换（报告编号章节不误判）；自定义学科、笔记拖入学科、学科拖入文件夹；按大一至大四/高中/初中提供默认学科分类；版本更新公告', state: 'done', tag: '已完成' },
-  { stage: 'V11.1', title: '多引擎 OCR、化学/数学公式专项纠错、画板手写识别与识别设置中心', state: 'next', tag: '后续 · 已记录需求' },
-  { stage: 'V11.4', title: 'AI 笔记内容结构分析（题干/选项/答案/解析区分）与主题合并建议', state: '', tag: '后续 · 已记录需求' }
+  { stage: 'V11.0', title: '笔记页面直接手绘（铅笔/钢笔/荧光笔/橡皮/撤销/清空）与独立画板选择 UI；修复无限画布+底图随世界坐标缩放平移；资料库 PDF / Word 与外部模型智能切题（失败自动回退本地、题目识别模型槽位）；整理页滚动修复、答案解析同步刷题页、刷题页单题/全部整理与草稿画笔；题目/纯知识点自动识别与手动切换（报告编号章节不误判）；自定义学科、笔记拖入学科、学科拖入文件夹；按大一至大四/高中/初中提供默认学科分类；版本更新公告', state: 'done', tag: '已完成' }
 ]
 const TASK_SLOTS = [
   { key: 'chat', label: '日常问答', desc: '快速模型：追问、快捷提问' },
@@ -958,8 +985,9 @@ const ARCHIVE_INTERVALS = [1, 3, 5, 10, 15, 30]
 const open = computed(() => !!state.modals.settings)
 const tab = ref('appear')
 const animationsOn = computed({
-  get() { return !state.ui.reducedMotion },
-  set(v) { updateUi({ reducedMotion: !v }); saveSettings({ animations: !!v }) }
+  get() { return !(state.ui.reducedMotion || state.settings.animations === false) },
+  // reducedMotion 是启动时回读的持久化键（store.js 启动映射），animations 保留向后兼容；两者一起写，避免设置能存却不生效
+  set(v) { updateUi({ reducedMotion: !v }); saveSettings({ reducedMotion: !v, animations: !!v }) }
 })
 const dailyLimit = ref(state.settings.dailyReviewLimit || 20)
 const captureKey = ref(state.settings.shortcuts?.capture || 'Alt+Q')
@@ -1123,9 +1151,9 @@ async function probeAllEnginesBg() {
 
 // ---- V10.2.1-M: recognition settings center (three modes + external engines)
 const REC_MODES = [
-  { id: 'light', name: '轻量模式', desc: '单次 OCR · 关闭外部 OCR/公式复核 · 视觉约 5 秒/帧 · 低占用' },
-  { id: 'balanced', name: '均衡模式（推荐）', desc: '按质量 1–3 次 OCR · 外部 OCR 优先并保留对照 · 视觉约 2 秒/帧' },
-  { id: 'high', name: '高精度模式', desc: '多版本增强 · 外部 OCR/公式/版面 + 对照融合 · 视觉约 1 秒/帧' }
+  { id: 'light', name: '轻量模式', desc: '本地 PP-OCRv6 单遍为主 · 外部 OCR 默认不调用 · 视觉约 5 秒/帧 · 低占用' },
+  { id: 'balanced', name: '均衡模式（推荐）', desc: '本地 PP-OCRv6 优先（正常直接采用）· 异常才回退 Windows OCR · 外部 OCR 仅按需兜底 · 视觉约 2 秒/帧' },
+  { id: 'high', name: '高精度模式', desc: '本地 PP-OCRv6 优先 · 异常时多版本增强 + 对照融合 · 外部 OCR/公式/版面仅对照/兜底 · 视觉约 1 秒/帧' }
 ]
 const REC_ENGINES = [
   { key: 'ocr', label: '外部 OCR', api: 'POST imageBase64 + mode → text / boxes / tables / confidence', placeholder: 'http://127.0.0.1:8766/ocr' },
@@ -1135,7 +1163,9 @@ const REC_ENGINES = [
   { key: 'embed', label: '语义向量（BGE 等）', api: 'POST text → vector + model', placeholder: 'http://127.0.0.1:8766/embed' }
 ]
 const rec = reactive({ mode: 'balanced' })
-const recExternalOcrPriority = ref(true)
+const recExternalOcrPriority = ref(false)
+const recGlobalFormula = ref(true)
+const recNormalizeLatex = ref(true)
 const recEngines = reactive({ ocr: '', layout: '', formula: '', handwriting: '', embed: '' })
 const probeState = reactive({})
 const recSaving = ref(false)
@@ -1202,7 +1232,7 @@ async function finishProfileInstall(profileId, st) {
     const engines = st.engines && typeof st.engines === 'object' ? st.engines : {}
     for (const k of Object.keys(recEngines)) if (engines[k]) recEngines[k] = engines[k]
     const prev = (state.settings && state.settings.recognition) || {}
-    state.settings = { ...(state.settings || {}), recognition: { ...prev, mode: rec.mode, engines: Object.fromEntries(Object.keys(recEngines).map(k => [k, recEngines[k]])), externalOcrPriority: true, profileId, profileBaseUrl: st.baseUrl || prev.profileBaseUrl || '' } }
+    state.settings = { ...(state.settings || {}), recognition: { ...prev, mode: rec.mode, engines: Object.fromEntries(Object.keys(recEngines).map(k => [k, recEngines[k]])), externalOcrPriority: false, profileId, profileBaseUrl: st.baseUrl || prev.profileBaseUrl || '' } }
     const name = profileInstall.profileLabel || (displayProfiles.value.find(x => x.id === profileId) || {}).name || profileId
     profileNotice.value = `「${name}」已配置完成：缺少的依赖与模型已自动下载，外部识别服务已启动${st.baseUrl ? '（' + st.baseUrl + '）' : ''}，5 个引擎地址已写入设置。`
     profileInstall.active = true; profileInstall.running = false; profileInstall.done = true; profileInstall.ok = true; profileInstall.percent = 100
@@ -1291,9 +1321,11 @@ function loadRecognitionForm() {
   const r = (state.settings && state.settings.recognition) || {}
   const mr = modelCenter.recognition || {}
   rec.mode = ['light', 'balanced', 'high'].includes(r.mode) ? r.mode : (mr.mode || 'balanced')
-  if (r.externalOcrPriority !== undefined) recExternalOcrPriority.value = r.externalOcrPriority !== false
-  else if (mr.externalOcrPriority !== undefined) recExternalOcrPriority.value = mr.externalOcrPriority !== false
-  else recExternalOcrPriority.value = true
+  if (r.externalOcrPriority !== undefined) recExternalOcrPriority.value = r.externalOcrPriority === true
+  else if (mr.externalOcrPriority !== undefined) recExternalOcrPriority.value = mr.externalOcrPriority === true
+  else recExternalOcrPriority.value = false
+  recGlobalFormula.value = r.globalFormula !== undefined ? r.globalFormula !== false : (mr.globalFormula !== undefined ? mr.globalFormula !== false : true)
+  recNormalizeLatex.value = r.normalizeLatex !== undefined ? r.normalizeLatex !== false : (mr.normalizeLatex !== undefined ? mr.normalizeLatex !== false : true)
   const e = r.engines || {}
   for (const k of Object.keys(recEngines)) recEngines[k] = e[k] || ''
   if (!appliedProfile.value) appliedProfile.value = loadSavedProfileId()
@@ -1307,11 +1339,11 @@ async function saveRecognition() {
     const prev = (state.settings && state.settings.recognition) || {}
     const engines = {}
     for (const k of Object.keys(recEngines)) engines[k] = String(recEngines[k] || '').trim()
-    const payload = { ...prev, mode: rec.mode, engines, externalOcrPriority: !!recExternalOcrPriority.value }
+    const payload = { ...prev, mode: rec.mode, engines, externalOcrPriority: !!recExternalOcrPriority.value, globalFormula: !!recGlobalFormula.value, normalizeLatex: !!recNormalizeLatex.value }
     state.settings = { ...state.settings, recognition: payload }
     await saveSettings({ recognition: payload })
     if (seq !== recSaveSeq) return
-    recNotice.value = '已保存：' + recModeLabel.value + (payload.externalOcrPriority ? ' · 外部 OCR 优先' : '')
+    recNotice.value = '已保存：' + recModeLabel.value + ' · 本地 PP-OCRv6 为主引擎' + (payload.externalOcrPriority ? ' · 外部 OCR 对照开启' : ' · 外部 OCR 按需兜底')
     await refreshModelCenter()
   } catch (e) { if (seq === recSaveSeq) recNotice.value = '保存失败：' + (e.message || e) }
   finally { if (seq === recSaveSeq) recSaving.value = false }
@@ -1573,7 +1605,7 @@ async function refreshModelCenter() {
         for (const k of Object.keys(res.engines)) urls[k] = (res.engines[k] && (res.engines[k].configuredUrl || res.engines[k].url)) || ''
         const rr = res.recognition || {}
         const prevRec = (state.settings && state.settings.recognition) || {}
-        state.settings = { ...(state.settings || {}), recognition: { ...prevRec, mode: rr.mode || prevRec.mode || 'balanced', engines: urls, externalOcrPriority: rr.externalOcrPriority !== undefined ? rr.externalOcrPriority : (prevRec.externalOcrPriority !== false) } }
+        state.settings = { ...(state.settings || {}), recognition: { ...prevRec, mode: rr.mode || prevRec.mode || 'balanced', engines: urls, externalOcrPriority: rr.externalOcrPriority !== undefined ? rr.externalOcrPriority === true : (prevRec.externalOcrPriority === true), globalFormula: rr.globalFormula !== undefined ? rr.globalFormula !== false : (prevRec.globalFormula !== false), normalizeLatex: rr.normalizeLatex !== undefined ? rr.normalizeLatex !== false : (prevRec.normalizeLatex !== false) } }
       }
       if (res.behavior && res.behavior.status) state.study = { ...state.study, behavior: res.behavior.status }
     }
@@ -1656,7 +1688,7 @@ async function archiveNow() {
 // ---- AI model center (V10.0)
 const aiModes = computed(() => (state.ai.modes && state.ai.modes.length) ? state.ai.modes : Object.keys(MODE_DESC).map(id => ({ id, name: id })))
 const ai = reactive({ mode: state.ai.mode, baseUrl: '', apiKey: '', model: '', providerId: '' })
-const taskModels = reactive({ chat: '', solve: '', organize: '', vision: '', tag: '' })
+const taskModels = reactive({ chat: '', solve: '', parse: '', organize: '', vision: '', tag: '' })
 const fetchedModels = ref([])
 const aiLoading = ref(false)
 const aiChecking = ref(false)
@@ -1750,7 +1782,7 @@ watch(tab, (t) => { if (open.value && t === 'models') { refreshModelCenter(); re
 function close() { state.modals.settings = false }
 function replayOnboarding() { close(); setTimeout(() => openOnboarding(0), 80) }
 function replayTour() { close(); setTimeout(() => startFeatureTour(), 80) }
-function onKey(e) { if (open.value && e.key === 'Escape') { e.preventDefault(); close() } }
+function onKey(e) { if (e.isComposing) return; if (open.value && e.key === 'Escape') { e.preventDefault(); close() } }
 onMounted(() => {
   window.addEventListener('keydown', onKey)
   modelPoll = setInterval(() => { if (open.value && tab.value === 'models') refreshBehavior() }, 2500)
@@ -1882,7 +1914,8 @@ async function doRestore() {
 .sr-tag { font-size: 10.5px; font-weight: 650; padding: 3px 9px; border-radius: 99px; background: var(--mint-soft); color: var(--mint); white-space: nowrap; flex-shrink: 0; }
 .sr-tag.off { background: var(--amber-soft); color: var(--amber); }
 .switch { position: relative; display: inline-flex; flex-shrink: 0; cursor: pointer; }
-.switch input { display: none; }
+.switch input { position: absolute; width: 1px; height: 1px; opacity: 0; clip-path: inset(50%); pointer-events: none; }
+.switch input:focus-visible + .sw-track { outline: 2px solid var(--accent); outline-offset: 2px; }
 .sw-track { width: 38px; height: 21px; border-radius: 99px; background: var(--line-strong); position: relative; transition: background var(--t-fast); display: block; }
 .sw-track i { position: absolute; left: 2px; top: 2px; width: 17px; height: 17px; border-radius: 50%; background: #fff; transition: transform var(--t-fast); box-shadow: 0 1px 3px rgba(0,0,0,.25); }
 .switch input:checked + .sw-track { background: var(--accent); }

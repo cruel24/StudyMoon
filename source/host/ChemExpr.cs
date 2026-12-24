@@ -761,8 +761,18 @@ class ChemParser
                 }
                 else
                 {
-                    chargeMag = 1;
-                    x = x.Substring(0, tm.Index + digits.Length).Trim();
+                    // 多元素分子式：末位数字为电荷，其余保留为 body 下标；单数字则 body 全留、电荷 ±1
+                    if (digits.Length >= 2)
+                    {
+                        chargeMag = int.Parse(digits[digits.Length - 1].ToString(), CultureInfo.InvariantCulture);
+                        string keep = digits.Substring(0, digits.Length - 1);
+                        x = x.Substring(0, tm.Index) + keep;
+                    }
+                    else
+                    {
+                        chargeMag = 1;
+                        x = x.Substring(0, tm.Index + digits.Length).Trim();
+                    }
                 }
                 hasCharge = true;
             }

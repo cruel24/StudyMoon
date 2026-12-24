@@ -46,8 +46,8 @@ function edit() {
     pages: copy,
     mode: copy.some(p => p.bg) ? 'annotation' : 'handwriting',
     title: props.node.attrs.title || '手写推导',
-    onSave: (newPages) => {
-      props.updateAttributes({ pages: newPages })
+    onSave: (newPages, title) => {
+      return props.updateAttributes({ pages: newPages, title })
     }
   })
 }

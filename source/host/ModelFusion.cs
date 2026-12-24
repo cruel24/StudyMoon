@@ -209,7 +209,12 @@ static class ModelFusion
             if (cal["calibrated"] is bool && (bool)cal["calibrated"]) m["note"] = "已按本地反馈 + Brier 温度校准";
             models.Add(m);
         }
+        int present = inputs.Count;
         C = Clamp(C, 0, 1);
+        // 单引擎结果缺少跨引擎对照：置信度向中性 0.5 回退 20%，避免单一引擎（尤其弱引擎）
+        // 独占高置信档位；多引擎在场时不打折。折扣因子与在场数随结果暴露，便于前端/审计解释。
+        double absenceDiscount = present >= 2 ? 1.0 : (present == 1 ? 0.8 : 1.0);
+        if (present == 1) C = Clamp(0.5 + (C - 0.5) * 0.8, 0, 1);
         double disagreement = Math.Sqrt(Math.Max(0, sqSum - C * C));
         double consensus = Clamp(1.0 - disagreement * 1.6, 0, 1);
         string decision, label, action;
@@ -242,6 +247,8 @@ static class ModelFusion
         res["percent"] = (int)Math.Round(C * 100);
         res["decision"] = decision; res["decisionLabel"] = label; res["action"] = action;
         res["disagreement"] = Math.Round(disagreement, 4); res["consensus"] = Math.Round(consensus, 4);
+        res["enginesPresent"] = (long)present; res["singleEngine"] = present == 1;
+        res["absenceDiscount"] = Math.Round(absenceDiscount, 2);
         res["models"] = models;
         res["thresholds"] = Thresholds();
         res["highImpact"] = highImpact; res["gateApplied"] = gateApplied; res["gateBlocked"] = gateBlocked;

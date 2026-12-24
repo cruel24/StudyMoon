@@ -20,9 +20,9 @@
           <div>
             <h3>题目批注模式</h3>
             <div class="ab-steps">
-              <span><b>1</b> WPS 截图一道题</span><ChevronRight :size="12" />
+              <span><b>1</b> 选择照片或截图</span><ChevronRight :size="12" />
               <span><b>2</b> 自动放入画板并锁定为底图</span><ChevronRight :size="12" />
-              <span><b>3</b> 下方留白手写计算、标记错误</span><ChevronRight :size="12" />
+              <span><b>3</b> 下方手写 / 拖入参考图一起批注</span><ChevronRight :size="12" />
               <span><b>4</b> 保存到错题本 / 笔记</span>
             </div>
           </div>
@@ -30,6 +30,40 @@
         <div class="ab-actions">
           <button class="btn" @click="startAnnotate"><ImagePlus :size="14" />选一张题图开始批注</button>
           <button class="btn ghost" @click="doCapture"><Camera :size="14" />框选屏幕</button>
+        </div>
+      </section>
+
+      <section v-if="isHost" class="cap-history card-glass" aria-label="截图历史">
+        <div class="history-head">
+          <button class="history-title" :aria-expanded="historyOpen" @click="historyOpen = !historyOpen">
+            <ChevronRight :size="14" :class="{ expanded: historyOpen }" />截图历史
+            <span>{{ filteredShots.length }} 张</span>
+          </button>
+          <div class="history-tools">
+            <button class="btn sm" :class="{ primary: !otherImages }" :aria-pressed="!otherImages" @click="showHistory(false)">屏幕截图</button>
+            <button class="btn sm" :class="{ primary: otherImages }" :aria-pressed="otherImages" @click="showHistory(true)">其他图片</button>
+            <button class="btn sm ghost" :disabled="loading" @click="loadHistory">刷新</button>
+          </div>
+        </div>
+        <div v-if="historyOpen">
+          <p v-if="loading || historyError" role="status">{{ loading ? '正在读取本机图片…' : historyError }}</p>
+          <p v-else-if="!filteredShots.length">没有找到{{ otherImages ? '其他图片' : '屏幕截图' }}，可切换分类或刷新。</p>
+          <template v-else>
+            <p>点击放大查看。恢复会把原图放回收集箱，已有笔记保持不变。</p>
+            <div class="history-grid">
+              <article v-for="(it, index) in visibleShots" :key="it.rel">
+                <button class="history-image" :title="'放大查看 ' + it.date" @click="previewHistory(index)">
+                  <img loading="lazy" decoding="async" :src="assetUrl(it.rel)" :alt="it.date + ' 的题图'" />
+                </button>
+                <time>{{ it.date }}</time>
+                <div class="history-tools">
+                  <button class="btn sm" :disabled="inboxRels.has(it.rel)" @click="restoreShot(it)">{{ inboxRels.has(it.rel) ? '已在收集箱' : '恢复到收集箱' }}</button>
+                  <button class="btn sm ghost" @click="askShot(it)">问 AI</button>
+                </div>
+              </article>
+            </div>
+            <button v-if="visibleShots.length < filteredShots.length" class="btn sm more-history" @click="historyLimit += 16">显示更多（还有 {{ filteredShots.length - visibleShots.length }} 张）</button>
+          </template>
         </div>
       </section>
 
@@ -42,7 +76,18 @@
         </div>
 
         <div class="inbox-grid">
-          <article v-for="it in state.inbox" :key="it.id" class="inbox-card card" :class="{ selected: selectedIds.includes(it.id) }" @click="toggle(it.id)">
+          <article
+            v-for="it in state.inbox" :key="it.id"
+            class="inbox-card card"
+            :class="{ selected: selectedIds.includes(it.id) }"
+            role="checkbox"
+            tabindex="0"
+            :aria-checked="selectedIds.includes(it.id)"
+            :aria-label="it.title || it.text || '收集项'"
+            @click="toggle(it.id)"
+            @keydown.enter="toggle(it.id)"
+            @keydown.space.prevent="toggle(it.id)"
+          >
             <div class="ic-check"><span :class="{ on: selectedIds.includes(it.id) }"><Check v-if="selectedIds.includes(it.id)" :size="12" /></span></div>
             <div class="ic-shots" v-if="it.shots && it.shots.length">
               <template v-for="(sh, i) in it.shots.slice(0, 3)" :key="i">
@@ -68,6 +113,7 @@
               <button class="btn sm primary" @click="toNote(it)"><CheckCircle2 :size="12" />转为笔记</button>
               <button class="btn sm" @click="toMistake(it)"><NotebookPen :size="12" />加入错题</button>
               <button v-if="firstShotRel(it)" class="btn sm" data-testid="inbox-annotate" title="用画板小窗批注第一张截图；也可点击图片选择全屏批注" @click="annotateItem(it, true)"><PenTool :size="12" />批注</button>
+              <button v-if="firstShotRel(it)" class="btn sm" @click="askShot({ rel: firstShotRel(it) })">问 AI</button>
               <button class="btn sm ghost danger" title="移除" @click="remove(it)"><Trash2 :size="12" /></button>
             </div>
           </article>
@@ -88,14 +134,15 @@
 </template>
 
 <script setup>
-import { ref, computed, watch } from 'vue'
+import { ref, computed, watch, onMounted } from 'vue'
 import {
   Inbox, Layers, ScanLine, PenTool, ChevronRight, ImagePlus, Camera, Check, FileText, Clock3, CheckCircle2, NotebookPen, Trash2, X, BookOpen
 } from 'lucide-vue-next'
 import {
-  state, deleteInboxItem, mergeInboxItems, consumeCapture, setView, openCanvas, getEditorApi, toast, saveInboxItem, openImagePreview, confirmDialog
+  state, deleteInboxItem, mergeInboxItems, consumeCapture, setView, openCanvas, toast, saveInboxItem, openImagePreview, confirmDialog
 } from '../store.js'
-import { SUBJECT_COLORS, card, P } from '../lib/doc.js'
+import { SUBJECT_COLORS, uid } from '../lib/doc.js'
+import { localStamp } from '../lib/time.js'
 import { call, isHost, assetUrl } from '../lib/bridge.js'
 import MathText from './MathText.vue'
 import CanvasPreview from './CanvasPreview.vue'
@@ -103,6 +150,54 @@ import CanvasPreview from './CanvasPreview.vue'
 const selectedIds = ref([])
 watch(() => state.inbox.map(x => x.id).join('|'), () => { selectedIds.value = selectedIds.value.filter(id => state.inbox.some(x => x.id === id)) })
 const allSelected = computed(() => state.inbox.length > 0 && selectedIds.value.length === state.inbox.length)
+
+const historyOpen = ref(true)
+const historyItems = ref([])
+const otherImages = ref(false)
+const historyLimit = ref(16)
+const loading = ref(false)
+const historyError = ref('')
+const filteredShots = computed(() => historyItems.value.filter(it => !!it.snip !== otherImages.value))
+const visibleShots = computed(() => filteredShots.value.slice(0, historyLimit.value))
+const inboxRels = computed(() => new Set(state.inbox.flatMap(it => (it.shots || []).map(s => s?.rel).filter(Boolean))))
+onMounted(() => { if (isHost) loadHistory() })
+async function loadHistory() {
+  if (loading.value) return
+  loading.value = true
+  historyError.value = ''
+  try {
+    const result = await call('captureHistory')
+    if (!result?.ok || !Array.isArray(result.items)) throw new Error(result?.error || '未能读取图片列表')
+    historyItems.value = result.items.filter(it => it?.rel).sort((a, b) => String(b.date).localeCompare(String(a.date)))
+  } catch (e) { historyError.value = '读取截图历史失败，请刷新重试。' + (e.message || '') }
+  finally { loading.value = false }
+}
+function showHistory(other) {
+  otherImages.value = other
+  historyOpen.value = true
+  historyLimit.value = 16
+}
+function askShot(it) {
+  window.dispatchEvent(new CustomEvent('studymoon-ask', { detail: { rel: it.rel, source: '截图历史' } }))
+}
+function previewHistory(index) {
+  openImagePreview({
+    title: otherImages.value ? '其他图片' : '截图历史',
+    images: filteredShots.value.map(it => ({ ...it, caption: it.date })), index,
+    actions: [
+      { label: '恢复到收集箱', primary: true, run: restoreShot },
+      { label: '问 AI', kind: 'ai', run: askShot }
+    ]
+  })
+}
+function imageItem(rel, title) {
+  return { id: uid('ib'), title, createdAt: localStamp(), shots: [{ kind: 'image', rel, text: '' }], text: '', contentType: 'question' }
+}
+async function restoreShot(it) {
+  if (inboxRels.value.has(it.rel)) { toast('这张图片已在收集箱中', 'info'); return }
+  const item = imageItem(it.rel, (it.snip ? '截图' : '图片') + ' · ' + it.date)
+  if (await saveInboxItem(item)) toast('原图已恢复到收集箱，可继续批注或转为笔记', 'success')
+}
 
 function toggle(id) {
   const arr = selectedIds.value
@@ -149,19 +244,13 @@ async function remove(it) {
 }
 async function startAnnotate() {
   let res
-  try { res = await call('pickImage', {}) } catch (e) { toast('选择图片失败', 'error'); return }
+  try { res = await call('pickImage', {}, 300000) } catch (e) { toast('选择图片失败', 'error'); return }
+  if (res?.error) { toast('图片导入失败：' + res.error, 'error'); return }
   if (!res || res.canceled || !res.rel) return
-  if (!state.currentId || !['notes', 'favorites'].includes(state.nav.view)) { toast('请先在左侧打开一篇笔记，批注会保存在该笔记中', 'info'); return }
-  openCanvas({
-    pages: [], mode: 'annotation', background: res.rel, title: '题目批注',
-    onSave: (pages) => {
-      const api = getEditorApi()
-      if (api && api.appendNodes) {
-        api.appendNodes([card('question', '原始题目', [P('题目截图批注')], { images: [{ rel: res.rel, caption: '题目截图 · 自动作为批注底图' }], annotationPages: pages })])
-        toast('批注已保存到当前笔记', 'success')
-      } else toast('当前没有可编辑的笔记', 'info')
-    }
-  })
+  const item = imageItem(res.rel, '题图批注 · ' + localStamp())
+  if (!await saveInboxItem(item)) return
+  loadHistory()
+  annotateItem(item)
 }
 function firstShotRel(it) {
   const shot = (it && it.shots || []).find(s => s && s.rel)
@@ -175,16 +264,16 @@ function annotateItem(it, mini = false) {
     title: '收集批注 · ' + (it.title || '未命名'), origin: mini ? 'inbox-mini' : 'inbox',
     onSave: async (pages) => {
       const live = state.inbox.find(x => x.id === it.id)
-      if (!live) return
-      live.annotationPages = JSON.parse(JSON.stringify(pages))
-      await saveInboxItem(live)
+      if (!live) { toast('原收集项已移除，请先导出画板保留批注', 'error'); return false }
+      const updated = { ...live, annotationPages: JSON.parse(JSON.stringify(pages)) }
+      if (!await saveInboxItem(updated)) return false
       toast(pages.length ? `批注已保存到收集项（${pages.length} 页），转为笔记或错题时会自动带入` : '已清空批注', 'success')
+      return true
     }
   })
 }
 function previewInboxImage(it, idx = 0) {
-  const rels = (it.shots || []).filter(s => s && s.rel)
-  const rel = rels[idx]?.rel || firstShotRel(it)
+  const rel = it.shots?.[idx]?.rel || firstShotRel(it)
   if (!rel) return
   const list = [{ rel, caption: '题目截图' }]
   for (const [i, pg] of (it.annotationPages || []).entries()) list.push({ page: pg, caption: `手写批注 · 第 ${i + 1} 页` })
@@ -215,6 +304,19 @@ function relTime(s) {
 .head-orb { width: 36px; height: 36px; border-radius: 12px; display: inline-flex; align-items: center; justify-content: center; background: linear-gradient(135deg, var(--accent-soft), var(--mint-soft)); color: var(--accent); border: 1px solid var(--line); }
 .cap-head p { margin: 0; font-size: 12px; color: var(--faint); }
 .cap-head-actions { display: flex; gap: 7px; flex-wrap: wrap; align-items: center; }
+.cap-history { margin-bottom: 16px; padding: 12px 16px; border-radius: 16px; }
+.history-head, .history-tools, .history-title { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.history-head { justify-content: space-between; }
+.history-title { font-size: 14px; font-weight: 700; color: var(--text); }
+.history-title .expanded { transform: rotate(90deg); }
+.history-title span, .cap-history p, .history-grid time { font-size: 11px; color: var(--muted); font-weight: 400; }
+.cap-history p { margin: 7px 0; }
+.history-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(195px, 100%), 1fr)); gap: 10px; max-height: min(43vh, 400px); overflow-y: auto; padding-right: 3px; }
+.history-grid article { background: var(--field); border: 1px solid var(--line); padding: 7px; border-radius: 12px; }
+.history-grid time { display: block; margin: 6px 2px; font-variant-numeric: tabular-nums; }
+.history-image, .history-image img { display: block; width: 100%; height: 98px; border-radius: 7px; background: white; object-fit: contain; cursor: zoom-in; }
+.history-image:hover { outline: 2px solid var(--accent); }
+.more-history { display: flex; margin: 8px auto 0; }
 
 .annot-banner { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 15px 18px; border-radius: 17px; margin-bottom: 14px; flex-wrap: wrap; }
 .ab-left { display: flex; align-items: center; gap: 12px; min-width: 0; }
@@ -234,6 +336,7 @@ function relTime(s) {
 .inbox-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .inbox-card { position: relative; display: flex; flex-direction: column; padding: 11px 13px 11px; border-radius: 16px; cursor: pointer; transition: all var(--t-fast); overflow: hidden; }
 .inbox-card:hover { border-color: var(--line-strong); box-shadow: var(--shadow); transform: translateY(-1px); }
+.inbox-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .inbox-card.selected { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); background: linear-gradient(150deg, color-mix(in srgb, var(--accent) 7%, var(--card)), var(--card-2)); }
 .ic-check { position: absolute; right: 11px; top: 11px; z-index: 2; }
 .ic-check span { width: 19px; height: 19px; border-radius: 6px; border: 1.5px solid var(--line-strong); display: inline-flex; align-items: center; justify-content: center; color: var(--accent-ink); background: var(--field); transition: all var(--t-fast); }

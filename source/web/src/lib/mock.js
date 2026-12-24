@@ -36,6 +36,43 @@ function save() {
   try { localStorage.setItem(KEY, JSON.stringify(mem)); localStorage.setItem(ASSET_KEY, JSON.stringify(assetMem || {})) } catch (e) {}
 }
 const ts = () => localStamp()
+// 浏览器预览：非流式 AI 请求取消注册表（与宿主 AiBridge cancelled/active 语义对齐）
+const mockCancelled = new Set()
+
+// ---------- 桌宠 mock 内存态（dev / 浏览器预览回显，契约对齐 pet-ui §4.2） ----------
+const PET_LINE_SCENES = ['click', 'feed', 'idle', 'focus', 'sleep', 'wake', 'sit']
+const PET_BUILTIN_LINES = [
+  { id: 'bl-click-1', scene: 'click', text: '点我一下，今天也要加油呀～' },
+  { id: 'bl-feed-1', scene: 'feed', text: '吃饱饱才有力气继续学习！' },
+  { id: 'bl-idle-1', scene: 'idle', text: '星光不问赶路人，再坚持一会儿吧。' },
+  { id: 'bl-focus-1', scene: 'focus', text: '专注当下，努力都会被记住。' },
+  { id: 'bl-sleep-1', scene: 'sleep', text: '晚安，好梦，明天再一起出发。' },
+  { id: 'bl-wake-1', scene: 'wake', text: '早上好，新的一天开始啦。' },
+  { id: 'bl-sit-1', scene: 'sit', text: '久坐起身活动一下，喝口水看看远处。' }
+]
+function petTodayStr() { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0') }
+let petMem = null
+function petState() {
+  if (!petMem) {
+    petMem = {
+      state: 'idle', variant: '',
+      autoHidden: false, autoHideReason: '', onBattery: false,
+      growth: { mood: 70, energy: 80, fullness: 70, intimacy: 0, fedToday: 0, fedTotal: 0, day: petTodayStr() },
+      focus: { minutes: 25, running: false, endsAt: 0, countToStudy: false, remainSec: 0 },
+      line: null, importedPacks: []
+    }
+  }
+  if (petMem.growth.day !== petTodayStr()) { petMem.growth.day = petTodayStr(); petMem.growth.fedToday = 0 }
+  return petMem
+}
+function petPref(s) { return (s.settings && s.settings.pet) || {} }
+function petBuiltinPacks(activeId) {
+  const bases = [['whale', '鲸鱼娘·大肥鱼'], ['classic', '经典悬浮球'], ['capsule', '迷你胶囊'], ['full', '圆月团子'], ['ring', '专注进度环']]
+  return bases.map(([id, name]) => ({ id, name, author: '内置', version: '1.0.0', base: id, builtin: true, active: activeId === id, hasPreview: true }))
+}
+function petDefaultPref() {
+  return { version: 4, skin: 'original', bubbleOn: false, form: 'whale', roam: true, whaleMode: 'wander', sysMonitor: true, passThrough: false, autoStart: false, weatherCity: '哈尔滨', scale: 1.0, opacity: 1.0, alwaysOnTop: true, animations: true, x: null, y: null, lines: { enabled: true, mode: 'shuffle', custom: { click: [], feed: [], idle: [], focus: [], sleep: [], wake: [], sit: [] } }, scripts: { enabled: true, theater: true }, pack: '', autoHide: true, powerSave: 'auto' }
+}
 
 function download(filename, content, mime = 'text/plain;charset=utf-8') {
   const blob = new Blob([content], { type: mime })
@@ -52,11 +89,11 @@ D. 该配离子中含有未成对电子，表现为顺磁性`
 
 const MOCK_MODE_MATRIX = [
   { feature: '图像增强', light: '基础（原图或轻度缩放）', balanced: '按 Q 值自动（1–3 版本）', high: '多方案多版本增强' },
-  { feature: 'OCR', light: '单引擎（Windows OCR）', balanced: '外部 OCR 优先 + 系统 OCR 对照择优（可关闭）', high: '外部 OCR 优先 + 多版本增强 + 系统 OCR 对照融合' },
-  { feature: '公式识别', light: '按需（可点外部增强重识别）', balanced: '检测到公式/化学式时自动调用外部公式接口并给出可采用候选', high: '自动复核 + 外部 OCR 对照 + 公式候选' },
+  { feature: 'OCR', light: '本地 PP-OCRv6 单遍为主（失败回退 Windows OCR；外部 OCR 默认不调用）', balanced: '本地 PP-OCRv6 优先（正常即直接采用）；异常/空/乱码时才回退 Windows OCR 多版本，外部 OCR 仅作按需对照/兜底', high: '本地 PP-OCRv6 优先 + 异常时 Windows OCR 多版本增强 + 对照融合；外部 OCR 仅作对照/兜底' },
+  { feature: '公式识别', light: '已配置外部公式引擎且全局开关开启时自动择优（未配置 / 超时 / 空 / 乱码降级系统识别）', balanced: '检测到公式/化学式时自动调用外部公式接口并给出可采用候选', high: '自动复核 + 外部 OCR 对照 + 公式候选' },
   { feature: '摄像头检测', light: '低频（≥5 秒/帧）', balanced: '动态频率（约 2 秒/帧）', high: '较高频率（约 1 秒/帧）' },
   { feature: 'AI 纠错', light: '关闭', balanced: '低置信度时提供手动 AI 复核', high: '允许全面 AI 复核（仍需用户点击，按量计费）' },
-  { feature: '结果对照', light: '仅系统 OCR', balanced: '系统 OCR / 外部 OCR 双结果可切换', high: '双结果 + 外部公式/版面候选' },
+  { feature: '结果对照', light: '本地 PP-OCRv6 单结果（失败时 Windows OCR）', balanced: '本地 PP-OCRv6 主结果 / Windows OCR 兜底可切换；开启外部 OCR 对照时附带外部候选', high: '本地 PP-OCRv6 主结果 + Windows OCR / 外部 OCR / 公式版面候选可切换' },
   { feature: '资源占用', light: '低', balanced: '中', high: '较高' }
 ]
 function mockRecognition(s) {
@@ -65,14 +102,22 @@ function mockRecognition(s) {
   const eng = r.engines || {}
   const labels = { light: '轻量模式', balanced: '均衡模式（推荐）', high: '高精度模式' }
   const conf = k => !!(eng[k] && String(eng[k]).trim())
+  // V11.5：全局公式 / LaTeX 总开关（默认开启）；关闭时任何模式都不走外部公式链路
+  const globalFormula = r.globalFormula !== false
+  // V11.5：统一 LaTeX 规范化开关（默认开启）；关闭后只做识别，不规范化公式 / LaTeX 串
+  const normalizeLatex = r.normalizeLatex !== false
+  // 新口径：light 档不再阻断已配置的外部公式引擎（宿主 Ocr 门控：UseExternalFormula && (Mode=="light" || FormulaReview)）；
+  // 未配置 / 超时 / 空 / 乱码仍由 OCR 侧降级到系统识别。
+  const useExternalFormula = conf('formula') && globalFormula
   return {
     mode, modeLabel: labels[mode],
     maxOcrPasses: mode === 'light' ? 1 : 3,
     useExternalOcr: mode !== 'light' && conf('ocr'),
-    useExternalFormula: mode !== 'light' && conf('formula'),
+    useExternalFormula,
     useExternalLayout: mode !== 'light' && conf('layout'),
     formulaReview: mode !== 'light', aiCorrection: mode === 'high',
-    externalOcrPriority: mode !== 'light' && r.externalOcrPriority !== false,
+    globalFormula, normalizeLatex,
+    externalOcrPriority: mode !== 'light' && r.externalOcrPriority === true,
     visionIntervalMs: mode === 'light' ? 5000 : mode === 'high' ? 1000 : 2000,
     engines: { ocr: conf('ocr'), layout: conf('layout'), formula: conf('formula'), handwriting: conf('handwriting'), embed: conf('embed') }
   }
@@ -281,6 +326,21 @@ export async function mockCall(method, params = {}) {
       const text = localAiText(params.task, params.note, params.selection || '', params.question || '')
       return { ok: true, local: true, text, provider: '离线（本地整理）', model: '' }
     }
+    case 'aiAbort': {
+      if (params.requestId) mockCancelled.add(params.requestId)
+      return { ok: true }
+    }
+    case 'aiTaskAsync': {
+      if (params.requestId && mockCancelled.has(params.requestId)) {
+        mockCancelled.delete(params.requestId)
+        return { ok: false, aborted: true, error: '已停止本次回答', requestId: params.requestId }
+      }
+      if (s.ai.mode === 'manual') {
+        return { ok: true, manual: true, prompt: params.prompt || '', provider: '豆包工作桥接', model: '', requestId: params.requestId || '' }
+      }
+      const text = localAiText(params.task, null, '', params.prompt || '')
+      return { ok: true, local: true, text, provider: '离线（本地整理）', model: '', requestId: params.requestId || '' }
+    }
     case 'ocrAsset': {
       if (params.forceExternal) {
         let forceFail = false
@@ -302,10 +362,12 @@ export async function mockCall(method, params = {}) {
       return { ok: true, text: DEMO_OCR, tables: [], info: '模拟 OCR · 4 行已识别' }
     }
     case 'importFiles': {
-      return { canceled: false, items: [
+      const items = [
         { name: '配位化学题目截图.png', ext: '.png', kind: 'image', rel: 'assets/demo-question.png', width: 900, height: 380 },
         { name: '课堂摘录.txt', ext: '.txt', kind: 'text', text: '在八面体场中，d 轨道分裂为 t2g 和 eg 两组，分裂能记为 Δo。' }
-      ] }
+      ]
+      try { if (localStorage.getItem('studymoon_mock_importfail') === '1') items.push({ name: '损坏截图.png', ext: '.png', kind: 'image', error: '模拟：图片解码失败（文件已损坏或格式不支持）' }) } catch (e) {}
+      return { canceled: false, items }
     }
     case 'pasteImage': return { ok: false, empty: true }
     case 'pickImage': return { canceled: false, rel: 'assets/demo-question.png' }
@@ -506,7 +568,16 @@ export async function mockCall(method, params = {}) {
       const note = params.note || mockAnalyzeQuestion(params.text || '').structuredNote
       return { ...mockValidate(note, params.sourceText != null ? params.sourceText : (params.text || '')), note }
     }
-    case 'noteBackfill': return { ok: true, noteId: params.noteId || '', info: '浏览器预览：已回填结构化字段（模拟）' }
+    case 'noteBackfill': {
+      const n = s.notes.find(x => x.id === params.noteId)
+      const a = mockAnalyzeQuestion(n ? (n.plain || n.title || '') : '')
+      const note = a.structuredNote ? { ...a.structuredNote } : null
+      if (note) {
+        if (n && String(n.title || '').trim()) note.title = n.title
+        if (n && n.subject && n.subject !== '其他') note.subject = n.subject
+      }
+      return { ok: true, note, analysis: a, validation: a.validation }
+    }
     case 'noteTopicClusters': {
       const active = s.notes.filter(n => !n.deletedAt)
       return { ok: true, threshold: Number(params.threshold) || 0.65, clusters: [], totalNotes: active.length, clusteredNotes: 0, info: '浏览器预览：共 ' + active.length + ' 篇笔记，暂无可合并主题（模拟）' }
@@ -515,7 +586,7 @@ export async function mockCall(method, params = {}) {
       const rec = mockRecognition(s)
       const active = s.notes.filter(n => !n.deletedAt).length
       const modules = [
-        { id: 'M1', name: '图像识别 / OCR 模型', status: 'Windows OCR + 质量评分 + 多版本增强 + 版面结构分离；外部 OCR / 版面 / 公式接口可选', mode: '本地 + 外部适配', note: '主程序不内置模型权重；外部服务模板可一键安装 RapidOCR / PaddleOCR' },
+        { id: 'M1', name: '图像识别 / OCR 模型', status: '本地 PP-OCRv6 medium 主引擎（全入口）+ Windows OCR 兜底 + 多版本增强 + 版面结构分离；外部 OCR 仅作对照/兜底', mode: '本地 PP-OCRv6 优先', note: '完整版内置 PaddleOCRSharp 6.2.0 与 PP-OCRv6 模型；外部 8767 仅作对照/兜底' },
         { id: 'M2', name: '化学表达式解析器', status: '本地化学式解析、候选评分与歧义人工确认；支持外部公式复核接口', mode: '本地规则 + 外部复核', note: '不自动改写原题原文' },
         { id: 'M3', name: '手写识别模型', status: '画板笔迹几何分类 + Windows OCR 回退 + 外部 TrOCR 接口 + 字符级个人纠错', mode: '本地 + 外部适配', note: 'TrOCR 可通过外部服务模板按需安装；累计 2 次混淆自动应用' },
         { id: 'M4', name: '学习行为模型', status: '规则分类 + 3 尺度特征 + HMM 平滑 + 个人校准（含暂停询问、离开确认）', mode: '本地规则', note: '摄像头采集 / MediaPipe / YOLO 未内置（默认关闭）' },
@@ -534,6 +605,128 @@ export async function mockCall(method, params = {}) {
         recognition: rec, modeMatrix: MOCK_MODE_MATRIX, engines: endpointMap,
         semantic: { ok: true, model: 'studymoon-hash-zh-v1', dim: 192, indexed: active, activeNotes: active, stale: 0, bucketCount: 1, buckets: [{ model: 'studymoon-hash-zh-v1', count: active, dim: 192 }], thresholds: { duplicate: 0.92, merge: 0.8, related: 0.65 }, info: '浏览器预览 · 已索引 ' + active + ' / ' + active + ' 篇（studymoon-hash-zh-v1 · 1 个模型桶）' }
       }
+    }
+    // ---------- 桌宠 RPC（mock 内存态，结构对齐宿主契约；不破坏已有分支） ----------
+    case 'petApplyPatch': {
+      const patch = params.patch && typeof params.patch === 'object' ? params.patch : {}
+      s.settings = s.settings || {}
+      const SKIN_IDS = ['original', 'deepsea', 'sakura', 'mint', 'twilight', 'caramel', 'silver', 'ink', 'ember', 'jyn-anyejinjin', 'jyn-lanhainishang', 'jyn-bingjing', 'foxtail']
+      const SKIN_MIGRATIONS = { amber: 'caramel' }
+      const WHALE_MODES = ['wander', 'follow', 'still']
+      const merged = { ...(s.settings.pet || {}), ...patch }
+      merged.form = 'whale'
+      let nextSkin = String(merged.skin == null ? '' : merged.skin).trim().toLowerCase()
+      nextSkin = SKIN_MIGRATIONS[nextSkin] || nextSkin
+      merged.skin = SKIN_IDS.includes(nextSkin) ? nextSkin : 'original'
+      let whaleMode = String(merged.whaleMode == null ? '' : merged.whaleMode).trim().toLowerCase()
+      if (!WHALE_MODES.includes(whaleMode)) whaleMode = (merged.roam === false) ? 'still' : 'wander'
+      merged.whaleMode = whaleMode
+      merged.roam = whaleMode !== 'still'
+      merged.sysMonitor = typeof merged.sysMonitor === 'boolean' ? merged.sysMonitor : merged.sysMonitor !== false
+      let city = typeof merged.weatherCity === 'string' ? merged.weatherCity.trim() : ''
+      merged.weatherCity = city ? city.slice(0, 24) : '哈尔滨'
+      s.settings.pet = merged
+      save()
+      return { ok: true, pet: clone(s.settings.pet) }
+    }
+    case 'petResetDefaults': {
+      s.settings = s.settings || {}
+      s.settings.pet = petDefaultPref()
+      save()
+      return { ok: true, pet: clone(s.settings.pet) }
+    }
+    case 'petGetState': {
+      const p = petState(); const pref = petPref(s)
+      return { ok: true, state: p.state, variant: p.variant, form: pref.form || 'whale', whaleMode: pref.whaleMode || 'wander', roam: pref.whaleMode ? pref.whaleMode !== 'still' : pref.roam !== false, sysMonitor: pref.sysMonitor !== false, weatherCity: pref.weatherCity || '哈尔滨', scale: Number(pref.scale != null ? pref.scale : 1.0), opacity: Number(pref.opacity != null ? pref.opacity : 1.0), alwaysOnTop: pref.alwaysOnTop !== false, animations: pref.animations !== false, autoHidden: p.autoHidden, autoHideReason: p.autoHideReason, powerSave: pref.powerSave || 'auto', onBattery: p.onBattery, autoHideEnabled: pref.autoHide !== false, growth: clone(p.growth), focus: clone(p.focus), line: p.line ? clone(p.line) : null }
+    }
+    case 'petAction': {
+      const p = petState()
+      p.state = String(params.action || 'idle')
+      if (params.variant != null) p.variant = String(params.variant)
+      return { ok: true, state: p.state }
+    }
+    case 'petFeed': {
+      const p = petState(); const g = p.growth
+      g.fedToday += 1; g.fedTotal += 1
+      g.fullness = Math.min(100, g.fullness + 12); g.intimacy = Math.min(100, g.intimacy + 4); g.mood = Math.min(100, g.mood + 6)
+      p.state = 'eat'
+      return { ok: true, fedToday: g.fedToday, fedTotal: g.fedTotal, variant: '', growth: clone(g) }
+    }
+    case 'petSleep': {
+      const p = petState()
+      p.state = p.state === 'sleep' ? 'idle' : 'sleep'
+      return { ok: true, state: p.state }
+    }
+    case 'petFocus': {
+      const p = petState(); const f = p.focus
+      const op = String(params.op || 'set')
+      if (op === 'start') { f.minutes = Math.max(5, Math.min(120, Number(params.minutes) || f.minutes || 25)); f.running = true; f.endsAt = Date.now(); f.remainSec = f.minutes * 60; if (params.countToStudy != null) f.countToStudy = !!params.countToStudy }
+      else if (op === 'stop') { f.running = false; f.remainSec = 0; f.endsAt = 0 }
+      else { if (params.minutes != null) f.minutes = Math.max(5, Math.min(120, Number(params.minutes) || 25)); if (params.countToStudy != null) f.countToStudy = !!params.countToStudy }
+      return { ok: true, focus: clone(f) }
+    }
+    case 'petLedger': {
+      return { ok: true, today: { tokens: 1284, cost: 0.42, requests: 37 }, days: [{ day: petTodayStr(), tokens: 1284, cost: 0.42, requests: 37 }], balance: { ok: true, balance: '余额充足', todayCost: 0.42, provider: '本机配置', model: '' } }
+    }
+    case 'petListPacks': {
+      const p = petState(); const activeId = petPref(s).pack || ''
+      const imported = (p.importedPacks || []).map(im => ({ ...im, active: activeId === im.id, builtin: false, hasPreview: !!im.dataUrl }))
+      return { ok: true, packs: clone(petBuiltinPacks(activeId).concat(imported)) }
+    }
+    case 'petGetPackPreview': {
+      const p = petState(); const im = (p.importedPacks || []).find(x => x.id === params.id)
+      if (!im) return { ok: false, error: 'pack not found' }
+      return { ok: true, dataUrl: im.dataUrl || '' }
+    }
+    case 'petImportPack': {
+      const p = petState(); const name = String(params.name || '未命名皮肤包')
+      const b64 = String(params.dataBase64 || '')
+      if (!b64) return { ok: false, error: '皮肤包数据为空' }
+      if (b64.length > 2 * 1024 * 1024) return { ok: false, error: '皮肤包超过 2MB 上限' }
+      const id = 'pack-' + Date.now().toString(36)
+      p.importedPacks = p.importedPacks || []
+      p.importedPacks.push({ id, name, author: '本地导入', version: '1.0.0', base: 'classic', dataUrl: '' })
+      return { ok: true, id, name }
+    }
+    case 'petRemovePack': {
+      const p = petState(); const id = String(params.id || '')
+      const im = (p.importedPacks || []).find(x => x.id === id)
+      if (!im) return { ok: false, error: 'builtin pack' }
+      p.importedPacks = p.importedPacks.filter(x => x.id !== id)
+      if (petPref(s).pack === id) { s.settings.pet.pack = ''; save() }
+      return { ok: true }
+    }
+    case 'petSetPack': {
+      const id = String(params.id || '')
+      s.settings = s.settings || {}
+      s.settings.pet = { ...(s.settings.pet || {}), pack: id }
+      save()
+      return { ok: true, pet: clone(s.settings.pet) }
+    }
+    case 'petGetLines': {
+      const pref = petPref(s)
+      const lines = pref.lines || { enabled: true, mode: 'shuffle', custom: { click: [], feed: [], idle: [], focus: [], sleep: [], wake: [], sit: [] } }
+      return { ok: true, lines: clone(lines), builtin: clone(PET_BUILTIN_LINES) }
+    }
+    case 'petSetLines': {
+      const lines = params.lines && typeof params.lines === 'object' ? params.lines : {}
+      const custom = {}
+      for (const sc of PET_LINE_SCENES) {
+        const arr = Array.isArray(lines.custom && lines.custom[sc]) ? lines.custom[sc].filter(x => typeof x === 'string').slice(0, 30).map(x => x.slice(0, 30)) : []
+        custom[sc] = arr
+      }
+      const normalized = { enabled: lines.enabled !== false, mode: ['shuffle', 'random'].includes(String(lines.mode || '').toLowerCase()) ? String(lines.mode).toLowerCase() : 'shuffle', custom }
+      s.settings = s.settings || {}
+      s.settings.pet = { ...(s.settings.pet || {}), lines: normalized }
+      save()
+      return { ok: true, lines: clone(normalized) }
+    }
+    case 'petTriggerLine': {
+      const scene = String(params.scene || 'idle')
+      const pref = petPref(s)
+      const customArr = (pref.lines && pref.lines.custom && pref.lines.custom[scene]) || []
+      const text = customArr.length ? customArr[Math.floor(Math.random() * customArr.length)] : (PET_BUILTIN_LINES.find(x => x.scene === scene) || {}).text || ''
+      return { ok: true, text, scene }
     }
     default: return { ok: true }
   }

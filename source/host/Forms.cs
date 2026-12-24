@@ -33,6 +33,7 @@ class WorkbenchForm : Form
         Icon = App.AppIcon;
         Web = new WebView2();
         Web.Dock = DockStyle.Fill;
+        Web.AllowExternalDrop = true;
         Web.DefaultBackgroundColor = Color.FromArgb(16, 18, 28);
         Controls.Add(Web);
         Shown += async delegate
@@ -70,6 +71,8 @@ class WorkbenchForm : Form
         Dictionary<string, object> msg = new Dictionary<string, object>();
         msg["event"] = name; msg["payload"] = payload;
         if (Ready && Web.CoreWebView2 != null) { Web.CoreWebView2.PostWebMessageAsJson(MiniJson.Write(msg)); return; }
+        // 异常路径（WebView2 初始化失败、Ready 长期为 false）下队列加上界，丢弃最旧事件，避免无界增长。
+        if (pending.Count >= 200) pending.Dequeue();
         pending.Enqueue(msg);
     }
 
@@ -106,7 +109,11 @@ class WorkbenchForm : Form
     {
         if (m.Msg == 0x0084 && WindowState != FormWindowState.Maximized)
         {
-            Point p = PointToClient(new Point((int)m.LParam & 0xFFFF, ((int)m.LParam >> 16) & 0xFFFF));
+            int lp = m.LParam.ToInt32();
+            // 第二块/负坐标显示器上 LPARAM 高低字需按有符号 short 还原，否则边缘命中会判成超大正数而失效
+            int px = unchecked((short)(lp & 0xFFFF));
+            int py = unchecked((short)((lp >> 16) & 0xFFFF));
+            Point p = PointToClient(new Point(px, py));
             int mrg = 6;
             bool left = p.X <= mrg, right = p.X >= Width - mrg, top = p.Y <= mrg, bottom = p.Y >= Height - mrg;
             if (left || right || top || bottom)
@@ -176,8 +183,31 @@ class CaptureForm : Form
     bool autoSnipArmed;
     readonly Timer autoTimer = new Timer();
 
-    public CaptureForm(StudyStore store)
+    readonly bool assistant;
+    bool isMini;
+    bool isCollapsed;
+    bool normalBoundsAssigned;
+    Rectangle normalBounds = Rectangle.Empty;
+    bool suppressViewEvent;
+    readonly Timer viewDebounce = new Timer();
+
+    public bool IsAssistantMini { get { return isMini; } }
+
+    // 统一互斥视图：normal / mini / collapsed / maximized
+    public string CurrentAssistantView
     {
+        get
+        {
+            if (WindowState == FormWindowState.Maximized) return "maximized";
+            if (isMini) return "mini";
+            if (isCollapsed) return "collapsed";
+            return "normal";
+        }
+    }
+
+    public CaptureForm(StudyStore store, bool quick = false)
+    {
+        assistant = quick;
         Store = store;
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
@@ -185,24 +215,38 @@ class CaptureForm : Form
         Text = "星月 · 题目截图";
         StartPosition = FormStartPosition.Manual;
         Size = new Size(560, 700);
+        if (assistant) {
+            FormBorderStyle = FormBorderStyle.Sizable;
+            Text = "星月 · AI 解题与用量";
+            MinimumSize = new Size(380, 450);
+            Size = new Size(490, 690);
+            MaximizeBox = true;
+            StartPosition = FormStartPosition.Manual;
+        }
         ShowInTaskbar = false;
         TopMost = true;
         BackColor = Color.FromArgb(16, 18, 28);
         Icon = App.AppIcon;
         Web = new WebView2();
         Web.Dock = DockStyle.Fill;
+        Web.AllowExternalDrop = true;
         Web.DefaultBackgroundColor = Color.FromArgb(16, 18, 28);
         Controls.Add(Web);
         autoTimer.Interval = 520;
         autoTimer.Tick += delegate { autoTimer.Stop(); if (autoSnipArmed) { autoSnipArmed = false; App.DoCaptureSnip(this); } };
+        viewDebounce.Interval = 180;
+        viewDebounce.Tick += delegate { viewDebounce.Stop(); NotifyView(); };
+        Resize += OnAssistantLayout;
         Shown += async delegate { await InitWeb(); };
         FormClosing += delegate(object s, FormClosingEventArgs e)
         {
             if (!App.Exiting && e.CloseReason == CloseReason.UserClosing)
             {
                 e.Cancel = true;
+                if (assistant) SaveAssistantBounds();
                 Hide();
-                App.ClearCaptureDraft(false);
+                autoTimer.Stop(); autoSnipArmed = false;
+                if (!assistant && Ready) WebCore.SendEvent(Web, "capturePaused", null);
             }
         };
     }
@@ -219,9 +263,9 @@ class CaptureForm : Form
             core.NavigationCompleted += delegate
             {
                 Ready = true;
-                if (!autoSnipDone && Visible) { autoSnipDone = true; ArmAutoSnip(); }
+                if (!assistant && !autoSnipDone && Visible) { autoSnipDone = true; ArmAutoSnip(); }
             };
-            core.Navigate(WebCore.CaptureUrl);
+            core.Navigate(assistant ? WebCore.BaseUrl + "?ask=1" : WebCore.CaptureUrl);
         }
         catch (Exception ex)
         {
@@ -231,10 +275,194 @@ class CaptureForm : Form
 
     public void PositionNearCorner()
     {
-        Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+        Rectangle wa = Screen.FromPoint(Cursor.Position).WorkingArea;
+        if (Height > wa.Height) Height = wa.Height;
         int x = Math.Max(wa.Left + 20, wa.Right - Width - 30);
-        int y = Math.Max(wa.Top + 30, wa.Top + (wa.Height - Height) / 2 - 30);
+        int y = Math.Max(wa.Top, wa.Top + (wa.Height - Height) / 2 - 30);
         Location = new Point(x, y);
+    }
+
+    // V11.4.1：AI 解题浮窗记住上次拖动后的位置和大小；窗口在屏幕外时自动拉回可见区域。
+    public void RestoreAssistantBounds()
+    {
+        if (!assistant) { PositionNearCorner(); return; }
+        isMini = false;
+        isCollapsed = false;
+        normalBoundsAssigned = false;
+        normalBounds = Rectangle.Empty;
+        MinimumSize = new Size(380, 450);
+        try
+        {
+            Dictionary<string, object> settings = Store.LoadSettings();
+            Dictionary<string, object> b = MiniJson.Obj(settings.ContainsKey("assistantBounds") ? settings["assistantBounds"] : null);
+            if (b != null && b.ContainsKey("x") && b.ContainsKey("y") && b.ContainsKey("w") && b.ContainsKey("h"))
+            {
+                int x = Convert.ToInt32(b["x"]), y = Convert.ToInt32(b["y"]);
+                int w = Math.Max(MinimumSize.Width, Convert.ToInt32(b["w"]));
+                int h = Math.Max(MinimumSize.Height, Convert.ToInt32(b["h"]));
+                Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+                Rectangle probe = new Rectangle(x, y, w, h);
+                foreach (Screen sc in Screen.AllScreens)
+                {
+                    if (sc.WorkingArea.IntersectsWith(probe)) { wa = sc.WorkingArea; break; }
+                }
+                w = Math.Min(w, wa.Width); h = Math.Min(h, wa.Height);
+                x = Math.Max(wa.Left, Math.Min(x, wa.Right - w));
+                y = Math.Max(wa.Top, Math.Min(y, wa.Bottom - h));
+                WindowState = FormWindowState.Normal;
+                Bounds = new Rectangle(x, y, w, h);
+                return;
+            }
+        }
+        catch { }
+        PositionNearCorner();
+    }
+
+    // 统一视图状态机：mode = normal / mini / collapsed / maximized，互斥切换。
+    public void SetAssistantView(string mode)
+    {
+        if (!assistant) return;
+        mode = string.IsNullOrWhiteSpace(mode) ? "normal" : mode.Trim().ToLowerInvariant();
+        try
+        {
+            suppressViewEvent = true;
+            switch (mode)
+            {
+                case "mini": EnterMini(); break;
+                case "collapsed": EnterCollapsed(); break;
+                case "maximized": EnterMaximized(); break;
+                default: EnterNormal(); break;
+            }
+        }
+        catch { }
+        finally
+        {
+            suppressViewEvent = false;
+            NotifyView();
+        }
+    }
+
+    // 兼容旧调用：迷你开关。
+    public void SetAssistantMini(bool mini) { SetAssistantView(mini ? "mini" : "normal"); }
+
+    // 兼容旧调用：最大化 / 还原切换。
+    public void ToggleAssistantMaximize()
+    {
+        if (!assistant) return;
+        SetAssistantView(WindowState == FormWindowState.Maximized ? "normal" : "maximized");
+    }
+
+    void CaptureNormalBounds()
+    {
+        if (WindowState == FormWindowState.Normal)
+        {
+            normalBounds = Bounds;
+            normalBoundsAssigned = true;
+            SaveAssistantBounds(); // 迷你/收起态不覆盖正常 bounds，进入时先落盘
+        }
+    }
+
+    void RestoreNormalBounds()
+    {
+        MinimumSize = new Size(380, 450);
+        WindowState = FormWindowState.Normal;
+        if (!normalBoundsAssigned || normalBounds.IsEmpty)
+        {
+            RestoreAssistantBounds();
+        }
+        else
+        {
+            Rectangle wa = Screen.FromControl(this).WorkingArea;
+            int w = Math.Max(MinimumSize.Width, Math.Min(normalBounds.Width, wa.Width));
+            int h = Math.Max(MinimumSize.Height, Math.Min(normalBounds.Height, wa.Height));
+            int x = Math.Max(wa.Left, Math.Min(normalBounds.X, wa.Right - w));
+            int y = Math.Max(wa.Top, Math.Min(normalBounds.Y, wa.Bottom - h));
+            Bounds = new Rectangle(x, y, w, h);
+            normalBoundsAssigned = false;
+            normalBounds = Rectangle.Empty;
+        }
+    }
+
+    void EnterNormal()
+    {
+        isMini = false;
+        isCollapsed = false;
+        RestoreNormalBounds();
+    }
+
+    void EnterMini()
+    {
+        if (WindowState == FormWindowState.Maximized) RestoreNormalBounds();
+        CaptureNormalBounds();
+        isCollapsed = false;
+        isMini = true;
+        WindowState = FormWindowState.Normal;
+        MinimumSize = new Size(380, 168);
+        Rectangle wa = Screen.FromControl(this).WorkingArea;
+        int w = Math.Max(MinimumSize.Width, Math.Min(Width, wa.Width));
+        int h = 168;
+        int x = Math.Max(wa.Left, Math.Min(Left, wa.Right - w));
+        int y = wa.Bottom - h; // 贴工作区底部，保留当前横向位置
+        Bounds = new Rectangle(x, y, w, h);
+    }
+
+    void EnterCollapsed()
+    {
+        if (WindowState == FormWindowState.Maximized || isMini) RestoreNormalBounds();
+        CaptureNormalBounds();
+        isMini = false;
+        isCollapsed = true;
+        WindowState = FormWindowState.Normal;
+        MinimumSize = new Size(380, 128);
+        Rectangle wa = Screen.FromControl(this).WorkingArea;
+        int w = Math.Max(MinimumSize.Width, Math.Min(Width, wa.Width));
+        int h = 128;
+        int x = Math.Max(wa.Left, Math.Min(Left, wa.Right - w));
+        int y = Math.Max(wa.Top, Math.Min(Top, wa.Bottom - h));
+        Bounds = new Rectangle(x, y, w, h);
+    }
+
+    void EnterMaximized()
+    {
+        // 保留 normalBounds 供还原；先退出 mini/collapsed 标记
+        isMini = false;
+        isCollapsed = false;
+        MinimumSize = new Size(380, 450);
+        MaximizedBounds = Screen.FromControl(this).WorkingArea;
+        WindowState = FormWindowState.Maximized;
+    }
+
+    void OnAssistantLayout(object sender, EventArgs e)
+    {
+        if (!assistant || suppressViewEvent) return;
+        viewDebounce.Stop();
+        viewDebounce.Start();
+    }
+
+    void NotifyView()
+    {
+        if (!assistant || !Ready || Web == null || Web.CoreWebView2 == null) return;
+        try
+        {
+            Dictionary<string, object> msg = new Dictionary<string, object>();
+            msg["mode"] = CurrentAssistantView;
+            WebCore.SendEvent(Web, "assistantView", msg);
+        }
+        catch { }
+    }
+
+    public void SaveAssistantBounds()
+    {
+        if (!assistant || !Visible || WindowState != FormWindowState.Normal || isMini || isCollapsed) return;
+        try
+        {
+            Dictionary<string, object> bounds = new Dictionary<string, object>();
+            bounds["x"] = Left; bounds["y"] = Top; bounds["w"] = Width; bounds["h"] = Height;
+            Dictionary<string, object> patch = new Dictionary<string, object>();
+            patch["assistantBounds"] = bounds;
+            Store.SaveSettings(patch);
+        }
+        catch { }
     }
 
     public void ArmAutoSnip()

@@ -11,7 +11,8 @@
               <span class="smw-pill-state"><i :class="liveTone"></i>{{ liveText }}</span>
             </div>
             <div class="smw-pill-actions smw-nodrag">
-              <button title="展开学习小窗" data-testid="smw-expand" @click="setCollapsed(false)"><ChevronUp :size="15" /></button>
+              <button title="AI 解题、用量与余额" @click="ask">AI</button>
+              <button title="展开学习小窗"  data-testid="smw-expand" @click="setCollapsed(false)"><ChevronUp :size="15" /></button>
               <button title="关闭学习小窗" data-testid="smw-close" @click="closeStudyMini"><X :size="14" /></button>
             </div>
           </div>
@@ -23,7 +24,8 @@
             <span class="smw-orb"><Moon :size="16" /></span>
             <div class="smw-title"><b>星月学习小窗</b><small>拖动移动 · 双击标题栏折叠</small></div>
             <div class="smw-head-actions smw-nodrag">
-              <button title="折叠成迷你计时条" data-testid="smw-collapse" @click="setCollapsed(true)"><Minus :size="15" /></button>
+              <button title="AI 解题、用量与余额" @click="ask">AI</button>
+              <button title="折叠成迷你计时条"  data-testid="smw-collapse" @click="setCollapsed(true)"><Minus :size="15" /></button>
               <button title="关闭" data-testid="smw-close" @click="closeStudyMini"><X :size="14" /></button>
             </div>
           </header>
@@ -89,6 +91,7 @@ import {
   TIME_GROUPS, STUDY_DETAILS, buildStudyModel, continuousRange, fmtClock, fmtDuration, fmtPct, weekLabel, shortDate
 } from '../lib/studyTime.js'
 
+function ask() { window.dispatchEvent(new CustomEvent('studymoon-ask', { detail: { source: '学习小窗' } })) }
 const POS_KEY = 'studymoon_v10_study_mini'
 const collapsed = computed(() => !!state.ui.miniStudyCollapsed)
 const pos = reactive({ x: 0, y: 0, w: 372 })

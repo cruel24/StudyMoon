@@ -2,6 +2,7 @@ import { createApp } from 'vue'
 import './styles/theme.css'
 import 'katex/dist/katex.min.css'
 import App from './App.vue'
+import QuickAsk from './components/QuickAsk.vue'
 import CaptureWindow from './components/CaptureWindow.vue'
 import MathText from './components/MathText.vue'
 
@@ -17,7 +18,7 @@ try {
   document.documentElement.dataset.theme = 'dark'
 }
 
-const app = createApp(isCapture ? CaptureWindow : App)
+const app = params.get('ask') === '1' ? createApp(QuickAsk, { standalone: true }) : createApp(isCapture ? CaptureWindow : App)
 // V10.9-M：全局注册统一公式/上下标渲染组件，任何新界面直接写 <MathText :text="..." /> 即可
 app.component('MathText', MathText)
 app.mount('#app')

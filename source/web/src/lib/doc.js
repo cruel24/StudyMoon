@@ -328,6 +328,8 @@ export function sanitizePromptText(s) {
 }
 
 export function structuredDocFromText(text, images = [], sourceTitle = '', opts = {}) {
+  images = (Array.isArray(images) ? images : []).map(im => typeof im === 'string' ? { rel: im } : im)
+    .filter(im => typeof im?.rel === 'string' && im.rel.trim())
   const qText = cleanQuestionText(text)
   const info = localStructure(qText)
   const contentType = opts.contentType === 'knowledge' ? 'knowledge' : (opts.contentType === 'question' ? 'question' : detectContentType(qText))

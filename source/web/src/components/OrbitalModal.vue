@@ -2,7 +2,7 @@
   <Teleport to="body">
     <Transition name="modal">
       <div v-if="modal" class="modal-mask" @mousedown.self="closeOrbitalModal">
-        <div class="modal orbital-modal" @keydown.esc="closeOrbitalModal" @keydown.ctrl.enter.prevent="save">
+        <div ref="panelRef" class="modal orbital-modal" role="dialog" aria-modal="true" aria-label="轨道排布图" @keydown.esc="closeOrbitalModal" @keydown.ctrl.enter.prevent="save">
           <div class="modal-head">
             <div>
               <h3><Atom :size="17" /> 轨道排布图</h3>
@@ -66,9 +66,14 @@
 </template>
 
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, ref, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { Atom, X, Minus, Plus, Check } from 'lucide-vue-next'
 import { state, closeOrbitalModal } from '../store.js'
+
+const panelRef = ref(null)
+let lastActive = null
+const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+function focusableIn(el) { return [...(el ? el.querySelectorAll(FOCUSABLE) : [])].filter(x => x.offsetParent !== null) }
 
 const COUNTS = { s: 1, p: 3, d: 5, f: 7 }
 const SUP = { 0: '⁰', 1: '¹', 2: '²', 3: '³', 4: '⁴', 5: '⁵', 6: '⁶', 7: '⁷', 8: '⁸', 9: '⁹', 10: '¹⁰', 11: '¹¹', 12: '¹²', 13: '¹³', 14: '¹⁴' }
@@ -85,7 +90,27 @@ watch(modal, (m) => {
   const max = (COUNTS[l.value] || 3) * 2
   electrons.value = Math.max(0, Math.min(max, Number(m.electrons) || 0))
 })
+watch(modal, (m) => {
+  if (m) { lastActive = document.activeElement }
+  else { const el = lastActive; lastActive = null; if (el && typeof el.focus === 'function') { try { el.focus() } catch (e) {} } }
+})
 watch(l, () => { if (electrons.value > maxE.value) electrons.value = maxE.value })
+// 窗口级 Esc 监听：面板本身不可聚焦，仅靠面板 @keydown.esc 在焦点落在外部按钮时收不到事件
+function onKey(e) {
+  if (!modal.value) return
+  if (e.isComposing) return
+  if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); closeOrbitalModal() }
+  else if (e.key === 'Tab') {
+    const list = focusableIn(panelRef.value)
+    if (!list.length) { e.preventDefault(); return }
+    e.preventDefault()
+    const idx = list.indexOf(document.activeElement)
+    const next = e.shiftKey ? (idx <= 0 ? list.length - 1 : idx - 1) : (idx < 0 || idx === list.length - 1 ? 0 : idx + 1)
+    list[next].focus()
+  }
+}
+onMounted(() => window.addEventListener('keydown', onKey, true))
+onBeforeUnmount(() => window.removeEventListener('keydown', onKey, true))
 const subshell = computed(() => n.value + l.value)
 const boxCount = computed(() => COUNTS[l.value] || 3)
 const maxE = computed(() => boxCount.value * 2)

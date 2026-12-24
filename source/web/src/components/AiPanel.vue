@@ -6,7 +6,7 @@
           <span class="ai-orb"><Sparkles :size="15" /></span>
           <div>
             <div class="ai-title">星月助手</div>
-            <div class="ai-sub">V11.0 本地 AI 桥接 · 流式对话</div>
+            <div class="ai-sub">V12.1.0 本地执行 · 学习操作与流式对话</div>
           </div>
         </div>
         <div class="ai-head-actions">
@@ -39,6 +39,14 @@
         <span v-else>还没有打开笔记，可直接在下方输入问题</span>
       </div>
 
+      <div class="ai-ops">
+        <span class="ao-caption">直接执行</span>
+        <button v-for="op in ACTION_QUICK" :key="op.key" class="ao-btn" :disabled="state.aiChat.busy" :title="op.desc" @click="runActionPreset(op.ask)">
+          <span class="ao-ico"><component :is="op.icon" :size="13" /></span>
+          <span class="ao-label">{{ op.label }}</span>
+        </button>
+      </div>
+
       <div class="ai-quick">
         <button v-for="q in QUICK" :key="q.task" class="aq-btn" :disabled="state.aiChat.busy" @click="runAi(q.task)">
           <span class="aq-ico"><component :is="q.icon" :size="14" /></span>
@@ -52,6 +60,10 @@
           <div class="aw-orb"><MoonStar :size="24" /></div>
           <h4>今晚想先攻克哪一块？</h4>
           <p>优先使用<strong>本地模型</strong>（Ollama / LM Studio），也支持自定义接口与复制桥接。没有可用模型时会自动使用<strong>本地规则整理</strong>，离线也能用，不会把内容发到未授权的地方。</p>
+          <div class="aw-examples">
+            <span class="aw-ex-title">现在可以直接让我帮你做：</span>
+            <button v-for="ex in EXAMPLES" :key="ex" class="aw-ex" :disabled="state.aiChat.busy" @click="useExample(ex)">{{ ex }}</button>
+          </div>
         </div>
 
         <template v-for="m in state.aiChat.thread" :key="m.id">
@@ -63,16 +75,31 @@
               <span class="mm-orb"><Sparkles :size="11" :class="{ pulse: m.streaming }" /></span>
               <span class="mm-provider">{{ m.provider || '星月助手' }}</span>
               <span v-if="m.model" class="mm-model">{{ m.model }}</span>
-              <span v-if="m.local" class="mm-tag local">本地整理</span>
+              <span v-if="m.local" class="mm-tag local">{{ m.actionMode ? '本地操作' : '本地整理' }}</span>
               <span v-else-if="m.manual" class="mm-tag manual">复制桥接</span>
               <span v-if="m.cost" class="mm-tag" :class="m.paid ? 'paid' : 'free'">{{ m.cost }}</span>
+              <span v-if="m.meta && m.meta.vision" class="mm-tag vision" title="本次回答结合了笔记中的原题截图">
+                <Image :size="10" /><span>已结合原题截图</span>
+              </span>
+              <span v-if="m.meta && m.meta.consistency" class="mm-tag" :class="consistencyOk(m.meta.consistency) ? 'consistency-ok' : 'consistency-warn'" :title="consistencyTitle(m.meta.consistency)">
+                <ShieldCheck v-if="consistencyOk(m.meta.consistency)" :size="10" /><CircleAlert v-else :size="10" />
+                <span>{{ consistencyOk(m.meta.consistency) ? '图文核对通过' : '主题待核对' }}</span>
+              </span>
               <span v-if="m.streaming" class="mm-stream">生成中</span>
             </div>
             <div class="msg-bubble" :class="{ streaming: m.streaming }" @contextmenu.prevent="openMsgMenu($event, m)">
-              <div v-if="m.pending && !m.text" class="ai-typing"><span></span><span></span><span></span><em>{{ m.manual ? '正在准备提示词…' : '星月正在连接模型…' }}</em></div>
+              <div v-if="m.pending && !m.text" class="ai-typing"><span></span><span></span><span></span><em>{{ m.actionMode ? '正在执行学习操作…' : (m.manual ? '正在准备提示词…' : '星月正在连接模型…') }}</em></div>
               <template v-else>
                 <div v-if="m.text" class="ai-rich" :class="{ 'is-streaming': m.streaming }" v-html="renderRich(m.text)"></div>
-                <div v-else-if="!m.manual" class="ai-empty">模型没有返回内容。可以重新生成，或改用本地整理。</div>
+                <div v-else-if="!m.manual && !m.actionMode" class="ai-empty">模型没有返回内容。可以重新生成，或改用本地整理。</div>
+                <div v-if="m.actions && m.actions.length && !m.pending" class="msg-action-btns">
+                  <button v-for="(a, ai) in m.actions" :key="ai" class="mab-btn" :title="'点击执行：' + a.label" @click="runAssistantAction(a)">
+                    <FolderOpen v-if="a.type === 'open-note'" :size="13" />
+                    <BookOpen v-else-if="a.type === 'open-doc'" :size="13" />
+                    <Eye v-else :size="13" />
+                    <span>{{ a.label }}</span>
+                  </button>
+                </div>
                 <div v-if="m.manual && m.prompt" class="ai-manual-box">
                   <div class="amb-head"><span>已为你准备好提示词</span><button class="btn sm" @click="copyText(m.prompt)"><Copy :size="12" />复制提示词</button></div>
                   <pre>{{ m.prompt }}</pre>
@@ -83,15 +110,19 @@
                   <span>{{ m.error }}<template v-if="m.text">（已保留已输出内容）</template></span>
                 </div>
                 <div v-else-if="m.notice" class="ai-notice"><ShieldCheck :size="12" /> {{ m.notice }}</div>
+                <div v-if="consistencyWarn(m) && !m.error && !m.notice" class="ai-consistency-warn">
+                  <CircleAlert :size="12" />
+                  <span>AI 结果与原始题目主题可能不一致，已保留原文，请核对后重试</span>
+                </div>
                 <div v-if="m.costHint && !m.local && !m.manual" class="ai-cost-hint"><Coins :size="11" /> {{ m.costHint }}</div>
                 <div v-if="!m.streaming && !m.pending" class="msg-actions">
                   <button v-if="m.text" @click="copyText(m.text)"><Copy :size="12" />复制</button>
                   <button v-if="m.text && m.manual && m.prompt" @click="copyText(m.prompt)"><Copy :size="12" />复制提示词</button>
-                  <button v-if="current && m.text" :disabled="m.inserted" @click="insertAiMessage(m)"><FilePlus2 :size="12" />{{ m.inserted ? '已插入笔记' : '插入笔记' }}</button>
-                  <button v-if="!state.aiChat.busy && !m.manual" title="重新生成" @click="regenerateAi(m)"><RotateCcw :size="12" />重新生成</button>
+                  <button v-if="current && m.text && !m.actionMode" :disabled="m.inserted" @click="insertAiMessage(m)"><FilePlus2 :size="12" />{{ m.inserted ? '已插入笔记' : '插入笔记' }}</button>
+                  <button v-if="!state.aiChat.busy && !m.manual" title="重新生成" @click="regenerateAi(m)"><RotateCcw :size="12" />{{ m.actionMode ? '重新执行' : '重新生成' }}</button>
                   <button v-if="m.error && !m.local" class="fallback-btn" @click="tryLocalForMessage(m)"><WifiOff :size="12" />本地整理</button>
                 </div>
-                <div v-if="!m.streaming && !m.pending && m.text && current" class="msg-migrate">
+                <div v-if="!m.streaming && !m.pending && m.text && current && !m.actionMode" class="msg-migrate">
                   <span class="mm-label"><CornerDownRight :size="11" />迁移到当前笔记：</span>
                   <button v-for="t in AI_MIGRATE_TARGETS" :key="t.key" class="mig-btn" :class="{ done: m.migrated && m.migrated[t.key] }" :title="'把这条回答写入当前笔记的「' + t.label + '」卡片'" @click="migrateAiMessage(m, t.key)">
                     <Check v-if="m.migrated && m.migrated[t.key]" :size="11" />{{ t.label }}
@@ -109,9 +140,9 @@
 
       <div class="ai-input-wrap">
         <div class="ai-input-box">
-          <textarea ref="composerEl" v-model="followup" rows="2" maxlength="1200" placeholder="继续追问，或粘贴其他模型的回复…" @keydown.enter.exact="imeEnter($event, sendFollowup)" @keydown.stop></textarea>
+          <textarea ref="composerEl" v-model="followup" rows="2" maxlength="1200" placeholder="问我问题，或让我整理专题档案、统计做题情况、打开笔记…" @keydown.enter.exact="imeEnter($event, sendFollowup)" @keydown.stop></textarea>
           <div class="aib-row">
-            <span class="aib-hint">{{ state.aiChat.busy ? '模型正在回复，可随时停止生成' : 'Enter 发送 · Shift+Enter 换行' }}</span>
+            <span class="aib-hint">{{ state.aiChat.busy ? '星月正在处理，可随时停止生成' : 'Enter 发送 · Shift+Enter 换行' }}</span>
             <button v-if="state.aiChat.busy" class="aib-send stop" :disabled="state.aiChat.aborting" title="停止生成（保留已输出内容）" @click="abortAi">
               <LoaderCircle v-if="state.aiChat.aborting" :size="15" class="spin" />
               <Square v-else :size="13" fill="currentColor" />
@@ -129,15 +160,15 @@
 </template>
 
 <script setup>
-import { ref, computed, watch, nextTick, onMounted } from 'vue'
+import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import {
   Sparkles, PanelRightClose, Eraser, Cpu, ChevronDown, Settings2, BookOpen, ScrollText, TextSelect, ClipboardList,
   CopyPlus, Lightbulb, MoonStar, Copy, FilePlus2, CircleAlert, LoaderCircle, Send, ShieldCheck, RefreshCw, Square,
-  RotateCcw, Coins, WifiOff, ArrowDown, CornerDownRight, Check
+  RotateCcw, Coins, WifiOff, ArrowDown, CornerDownRight, Check, FolderPlus, BarChart3, ListChecks, FolderOpen, Eye, Image
 } from 'lucide-vue-next'
 import {
   state, current, toggleRight, runAi, abortAi, regenerateAi, tryLocalForMessage, insertAiMessage, copyText, saveAiConfig,
-  refreshAiStatus, updateUi, toast, migrateAiMessage, AI_MIGRATE_TARGETS
+  refreshAiStatus, updateUi, toast, migrateAiMessage, AI_MIGRATE_TARGETS, runAssistantAction
 } from '../store.js'
 import { renderTex, escapeHtml } from '../lib/tex.js'
 import { imeEnter } from '../lib/ime.js'
@@ -149,8 +180,18 @@ function renderMath(tex, display) {
   return renderTex(src, display)
 }
 
+const ACTION_QUICK = [
+  { key: 'archive', label: '生成专题档案', desc: '按关键词把做过的题整理成独立档案', icon: FolderPlus, ask: '帮我建一个专题档案' },
+  { key: 'stats', label: '做题统计', desc: '已做进度、正确率和错题明细', icon: BarChart3, ask: '我的做题情况统计' },
+  { key: 'review', label: '今日复习清单', desc: '按到期错题生成复习清单笔记', icon: ListChecks, ask: '帮我生成今日复习清单' }
+]
+const EXAMPLES = [
+  '帮我把做过的「单缝、空气劈尖」单独整理成专题档案',
+  '单缝我做了哪些题？',
+  '打开单缝、空气劈尖专题档案'
+]
 const QUICK = [
-  { task: 'summarize', label: '总结当前笔记', desc: '梳理结构、提炼要点', icon: ScrollText },
+  { task: 'summarize', label: '总结当前笔记', desc: '梳理结构、提炼要点（有题图时结合原图核对）', icon: ScrollText },
   { task: 'explain', label: '解释选中文字', desc: '先在正文中选中一个片段', icon: TextSelect },
   { task: 'analyze', label: '原题解析', desc: '定位考点、思路与易错点', icon: ClipboardList },
   { task: 'similar', label: '相似题生成', desc: '同考点变式，举一反三', icon: CopyPlus },
@@ -162,6 +203,27 @@ const FALLBACK_MODES = [
   { id: 'custom', name: '自定义接口' }, { id: 'offline', name: '离线（只用本地整理）' }
 ]
 const modes = computed(() => (state.ai.modes && state.ai.modes.length) ? state.ai.modes : FALLBACK_MODES)
+// 图文一致性反馈：meta.consistency 形如 { ok, score, issues }；score 可能为 0~1 或 0~100，缺省时仅以 ok 判定
+const CONSISTENCY_SCORE_MIN = 0.6
+function consistencyScoreValue(c) {
+  const s = Number(c && c.score)
+  return Number.isFinite(s) ? s : null
+}
+function consistencyOk(c) {
+  if (!c || c.ok !== true) return false
+  const s = consistencyScoreValue(c)
+  if (s == null) return true
+  return s >= (s > 1 ? 60 : CONSISTENCY_SCORE_MIN)
+}
+function consistencyWarn(m) {
+  const c = m.meta && m.meta.consistency
+  return !!(c && c.ok === false)
+}
+function consistencyTitle(c) {
+  const issues = Array.isArray(c && c.issues) ? c.issues.filter(Boolean) : []
+  const score = c && c.score != null ? ('一致性得分：' + c.score) : ''
+  return [score, issues.join('；')].filter(Boolean).join(' · ')
+}
 const threadEl = ref(null)
 const followup = ref('')
 const composerEl = ref(null)
@@ -258,12 +320,12 @@ function openMsgMenu(e, m) {
   const actionItems = []
   if (hasText) actionItems.push({ label: '复制整条回答', desc: '复制完整文本内容', icon: Copy, shortcut: 'Ctrl+C', action: () => copyText(m.text, { message: '已复制整条回答' }) })
   if (m.manual && m.prompt) actionItems.push({ label: '复制提示词', desc: '复制用于外部模型的提示词', icon: Copy, action: () => copyText(m.prompt, { message: '已复制提示词' }) })
-  if (current.value && hasText) actionItems.push({ label: m.inserted ? '已插入当前笔记' : '插入当前笔记', desc: m.inserted ? '这条回答已经在笔记末尾' : '追加到当前笔记末尾', icon: FilePlus2, checked: !!m.inserted, disabled: !!m.inserted, action: () => insertAiMessage(m) })
+  if (current.value && hasText && !m.actionMode) actionItems.push({ label: m.inserted ? '已插入当前笔记' : '插入当前笔记', desc: m.inserted ? '这条回答已经在笔记末尾' : '追加到当前笔记末尾', icon: FilePlus2, checked: !!m.inserted, disabled: !!m.inserted, action: () => insertAiMessage(m) })
   if (pending) actionItems.push({ label: state.aiChat.aborting ? '正在停止生成…' : '停止生成', desc: '保留已输出内容，结束本次回答', icon: Square, danger: true, disabled: !!state.aiChat.aborting, action: () => abortAi() })
-  else if (!state.aiChat.busy && !m.manual) actionItems.push({ label: '重新生成', desc: '让当前模型重新回答一次', icon: RotateCcw, action: () => regenerateAi(m) })
+  else if (!state.aiChat.busy && !m.manual) actionItems.push({ label: m.actionMode ? '重新执行' : '重新生成', desc: m.actionMode ? '再执行一次这个本地操作' : '让当前模型重新回答一次', icon: RotateCcw, action: () => regenerateAi(m) })
   if (m.error && !m.local) actionItems.push({ label: '改用本地整理', desc: '模型失败时用本地规则离线整理', icon: WifiOff, action: () => tryLocalForMessage(m) })
-  if (actionItems.length) items.push({ group: '回答操作' }, ...actionItems)
-  if (hasText && current.value) {
+  if (actionItems.length) items.push({ group: m.actionMode ? '操作记录' : '回答操作' }, ...actionItems)
+  if (hasText && current.value && !m.actionMode) {
     items.push({ sep: true })
     items.push({ group: '迁移到当前笔记' })
     for (const t of AI_MIGRATE_TARGETS) {
@@ -286,6 +348,9 @@ function openMsgMenu(e, m) {
 onMounted(() => {
   refreshAiStatus()
 })
+onBeforeUnmount(() => {
+  if (scrollRaf) { cancelAnimationFrame(scrollRaf); scrollRaf = 0 }
+})
 
 async function onModeChange(e) {
   const mode = e.target.value
@@ -306,6 +371,17 @@ function sendFollowup() {
   if (state.aiChat.busy) { toast('助手正在回复，可先点击停止生成', 'info'); return }
   followup.value = ''
   runAi('followup', { question: q })
+}
+function runActionPreset(q) {
+  if (state.aiChat.busy) { toast('助手正在回复，可先点击停止生成', 'info'); return }
+  runAi('followup', { question: q })
+}
+function useExample(q) {
+  if (state.aiChat.busy) { toast('助手正在回复，可先点击停止生成', 'info'); return }
+  followup.value = q
+  nextTick(() => {
+    if (composerEl.value) { composerEl.value.focus(); composerEl.value.setSelectionRange(q.length, q.length) }
+  })
 }
 function renderInline(src) {
   // 按数学公式切分后再转义：$...$ / $$...$$ / \(...\) / \[...\] 交给 KaTeX + mhchem 渲染，其余保留 Markdown 行内样式
@@ -444,6 +520,14 @@ function startResize(e) {
 .ai-context span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ai-context b { color: var(--text-2); font-weight: 600; }
 
+.ai-ops { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; padding: 0 12px 8px; flex-shrink: 0; align-items: center; }
+.ao-caption { grid-column: 1 / -1; font-size: 10px; color: var(--faint); font-weight: 650; letter-spacing: .02em; margin-bottom: -1px; }
+.ao-btn { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: 0; height: 30px; padding: 0 5px; border-radius: 9px; background: var(--accent-softer); border: 1px solid color-mix(in srgb, var(--accent) 24%, var(--line)); color: var(--text-2); font-size: 11px; font-weight: 650; transition: all var(--t-fast); }
+.ao-btn:hover:not(:disabled) { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); transform: translateY(-1px); }
+.ao-btn:active:not(:disabled) { transform: scale(.97); }
+.ao-btn:disabled { opacity: .48; }
+.ao-ico { display: inline-flex; align-items: center; color: var(--accent); flex-shrink: 0; }
+.ao-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ai-quick { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; padding: 0 12px 10px 12px; flex-shrink: 0; border-bottom: 1px solid var(--line); }
 .aq-btn { display: flex; align-items: center; gap: 7px; padding: 7px 7px; border-radius: 10px; background: var(--card); border: 1px solid var(--line); text-align: left; transition: all var(--t-fast); min-width: 0; }
 .aq-btn:hover:not(:disabled) { border-color: var(--line-strong); transform: translateY(-1px); box-shadow: var(--shadow); }
@@ -466,6 +550,11 @@ function startResize(e) {
 .ai-welcome h4 { margin: 0 0 7px; font-size: 13.5px; color: var(--text); }
 .ai-welcome p { margin: 0; font-size: 11.5px; line-height: 1.75; color: var(--faint); }
 .ai-welcome strong { color: var(--mint); font-weight: 600; }
+.aw-examples { display: flex; flex-direction: column; gap: 5px; margin-top: 12px; text-align: left; }
+.aw-ex-title { font-size: 10.5px; color: var(--faint); font-weight: 650; margin-bottom: 1px; }
+.aw-ex { width: 100%; text-align: left; padding: 6px 9px; border-radius: 9px; background: var(--field); border: 1px solid var(--line); color: var(--text-2); font-size: 11px; line-height: 1.5; transition: all var(--t-fast); }
+.aw-ex:hover:not(:disabled) { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+.aw-ex:disabled { opacity: .5; }
 
 .msg { display: flex; flex-direction: column; }
 .msg.user { align-items: flex-end; }
@@ -476,9 +565,13 @@ function startResize(e) {
 .mm-orb { width: 18px; height: 18px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; background: var(--accent-soft); color: var(--accent); }
 .mm-provider { font-size: 10.5px; font-weight: 600; color: var(--muted); }
 .mm-model { font-size: 10px; color: var(--faint); max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mm-tag { font-size: 9.5px; padding: 1px 5px; border-radius: 4px; font-weight: 700; white-space: nowrap; }
+.mm-tag { font-size: 9.5px; padding: 1px 5px; border-radius: 4px; font-weight: 700; white-space: nowrap; display: inline-flex; align-items: center; gap: 3px; }
+.mm-tag svg { flex-shrink: 0; }
 .mm-tag.local, .mm-tag.free { background: var(--mint-soft); color: var(--mint); }
 .mm-tag.manual, .mm-tag.paid { background: var(--amber-soft); color: var(--amber); }
+.mm-tag.vision { background: var(--accent-softer); color: var(--accent); }
+.mm-tag.consistency-ok { background: var(--mint-soft); color: var(--mint); }
+.mm-tag.consistency-warn { background: var(--amber-soft); color: var(--amber); }
 .mm-stream { font-size: 9.5px; color: var(--accent); font-weight: 650; animation: softPulse 1.2s ease-in-out infinite; }
 .msg.assistant .msg-bubble { width: 100%; min-width: 0; max-width: 100%; padding: 10px 12px; border-radius: 4px 13px 13px 13px; background: var(--card); border: 1px solid var(--line); box-shadow: 0 3px 12px rgba(0, 0, 0, .08); overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 .msg { min-width: 0; max-width: 100%; }
@@ -511,6 +604,11 @@ function startResize(e) {
 .ai-typing span:nth-child(2) { animation-delay: .15s; }
 .ai-typing span:nth-child(3) { animation-delay: .3s; }
 .ai-typing em { font-style: normal; margin-left: 4px; }
+.msg-action-btns { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 9px; padding-top: 8px; border-top: 1px dashed var(--line); user-select: none; }
+.mab-btn { display: inline-flex; align-items: center; gap: 5px; min-height: 28px; padding: 0 10px; border-radius: 8px; background: linear-gradient(135deg, var(--accent-soft), var(--field)); border: 1px solid color-mix(in srgb, var(--accent) 38%, var(--line)); color: var(--text-2); font-size: 11px; font-weight: 650; transition: all var(--t-fast); max-width: 100%; }
+.mab-btn span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mab-btn:hover { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); transform: translateY(-1px); box-shadow: 0 3px 10px rgba(0,0,0,.12); }
+.mab-btn:active { transform: scale(.97); }
 .ai-manual-box { margin-top: 9px; border-radius: 9px; background: var(--field); border: 1px solid var(--line); overflow: hidden; }
 .amb-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 9px; font-size: 11px; font-weight: 600; color: var(--amber); border-bottom: 1px solid var(--line); }
 .ai-manual-box pre { margin: 0; padding: 9px 10px; max-height: 150px; overflow: auto; white-space: pre-wrap; word-break: break-word; font-family: 'Microsoft YaHei UI', sans-serif; font-size: 11px; line-height: 1.65; color: var(--muted); user-select: text; -webkit-user-select: text; cursor: text; }
@@ -519,6 +617,8 @@ function startResize(e) {
 .ai-err :deep(svg) { flex-shrink: 0; margin-top: 2px; }
 .ai-notice { display: flex; align-items: flex-start; gap: 5px; margin-top: 7px; font-size: 10.5px; line-height: 1.55; color: var(--faint); }
 .ai-notice :deep(svg) { flex-shrink: 0; margin-top: 2px; color: var(--mint); }
+.ai-consistency-warn { display: flex; align-items: flex-start; gap: 5px; margin-top: 7px; padding: 6px 8px; border-radius: 8px; background: var(--amber-soft); font-size: 10.5px; line-height: 1.55; color: var(--amber); }
+.ai-consistency-warn :deep(svg) { flex-shrink: 0; margin-top: 2px; }
 .ai-cost-hint { display: flex; align-items: center; gap: 4px; margin-top: 6px; font-size: 10px; color: var(--faint); }
 .msg-actions { display: flex; gap: 4px; margin-top: 8px; padding-top: 7px; border-top: 1px solid var(--line); flex-wrap: wrap; user-select: none; }
 .msg-actions button { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 7px; border-radius: 6px; font-size: 10.5px; color: var(--faint); }

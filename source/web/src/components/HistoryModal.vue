@@ -2,7 +2,7 @@
   <Teleport to="body">
     <Transition name="modal">
       <div v-if="history" class="modal-mask" @mousedown.self="close">
-        <div class="modal hist-modal">
+        <div ref="panelRef" class="modal hist-modal" role="dialog" aria-modal="true" aria-label="历史版本" @keydown.esc="close">
           <div class="modal-head">
             <div>
               <h3><History :size="17" /> 历史版本</h3>
@@ -42,12 +42,17 @@
 </template>
 
 <script setup>
-import { ref, computed, watch } from 'vue'
+import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { History, X, RotateCcw, LoaderCircle } from 'lucide-vue-next'
 import { state, restoreHistoryVersion, toast, confirmDialog } from '../store.js'
 import { docToMarkdown } from '../lib/doc.js'
 import { call } from '../lib/bridge.js'
 import MathText from './MathText.vue'
+
+const panelRef = ref(null)
+let lastActive = null
+const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+function focusableIn(el) { return [...(el ? el.querySelectorAll(FOCUSABLE) : [])].filter(x => x.offsetParent !== null) }
 
 const history = computed(() => state.modals.history)
 const versions = computed(() => (history.value && Array.isArray(history.value.versions)) ? history.value.versions : [])
@@ -61,6 +66,16 @@ watch(history, (h) => {
   selected.value = null; previewText.value = ''; loadingDoc.value = false
   if (h && versions.value.length) pick(versions.value[0])
 }, { immediate: true })
+
+watch(history, (h) => {
+  if (h) {
+    lastActive = document.activeElement
+    nextTick(() => { const list = focusableIn(panelRef.value); if (list.length) list[0].focus() })
+  } else {
+    const el = lastActive; lastActive = null
+    if (el && typeof el.focus === 'function') { try { el.focus() } catch (e) {} }
+  }
+})
 
 async function pick(v) {
   const seq = ++pickSeq
@@ -86,6 +101,22 @@ async function restore() {
   await restoreHistoryVersion(selected.value.id)
 }
 function close() { state.modals.history = false }
+// 窗口级 Esc 监听：面板本身不可聚焦，仅靠面板 @keydown.esc 在焦点落在外部按钮时收不到事件
+function onKey(e) {
+  if (!history.value) return
+  if (e.isComposing) return
+  if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); close() }
+  else if (e.key === 'Tab') {
+    const list = focusableIn(panelRef.value)
+    if (!list.length) { e.preventDefault(); return }
+    e.preventDefault()
+    const idx = list.indexOf(document.activeElement)
+    const next = e.shiftKey ? (idx <= 0 ? list.length - 1 : idx - 1) : (idx < 0 || idx === list.length - 1 ? 0 : idx + 1)
+    list[next].focus()
+  }
+}
+onMounted(() => window.addEventListener('keydown', onKey, true))
+onBeforeUnmount(() => window.removeEventListener('keydown', onKey, true))
 function fmt(s) {
   if (!s) return ''
   const d = new Date(String(s).replace(' ', 'T')); if (isNaN(d.getTime())) return String(s)

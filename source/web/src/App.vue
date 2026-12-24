@@ -45,19 +45,22 @@
     <HistoryModal />
     <CanvasStudio />
     <StudyMiniWindow />
+    <QuickAsk />
     <ImageLightbox />
     <ReviewSession />
     <OnboardingWizard />
     <ChangelogModal />
     <StudyTabModal />
+    <ImportReportDialog />
+    <NoteBackfillDialog />
     <FeatureTour />
 
     <!-- V11.0 资料库：拖入 PDF / Word 全屏遮罩 -->
     <div v-if="state.docDragOver" class="doc-drop-overlay">
       <div class="ddo-card">
         <div class="ddo-ico"><Upload :size="30" /></div>
-        <h2>松开鼠标，导入 PDF / Word 资料</h2>
-        <p>支持 <b>.pdf</b>、<b>.docx</b>（旧版 <b>.doc</b> 会自动检测本机 Word / WPS 转换）。导入后可直接阅读、刷题、整理成笔记与错题。</p>
+        <h2>松开鼠标，导入照片、PDF 或 Word</h2>
+        <p>支持 <b>JPG / PNG / BMP / WebP</b>、<b>.pdf</b>、<b>.docx</b>（旧版 <b>.doc</b> 会自动检测本机 Word / WPS 转换）。导入后可直接阅读、刷题、整理成笔记与错题。</p>
       </div>
     </div>
   </div>
@@ -84,6 +87,7 @@ import OrbitalModal from './components/OrbitalModal.vue'
 import MistakeModal from './components/MistakeModal.vue'
 import HistoryModal from './components/HistoryModal.vue'
 import CanvasStudio from './components/CanvasStudio.vue'
+import QuickAsk from './components/QuickAsk.vue'
 import StudyMiniWindow from './components/StudyMiniWindow.vue'
 import ImageLightbox from './components/ImageLightbox.vue'
 import ReviewSession from './components/ReviewSession.vue'
@@ -93,12 +97,15 @@ import StudyTabModal from './components/StudyTabModal.vue'
 import FeatureTour from './components/FeatureTour.vue'
 import GlobalContextMenu from './components/GlobalContextMenu.vue'
 import AppDialog from './components/AppDialog.vue'
+import ImportReportDialog from './components/ImportReportDialog.vue'
+import NoteBackfillDialog from './components/NoteBackfillDialog.vue'
 import { APP_VERSION } from './lib/stages.js'
 import { editableSelection, insertIntoEditable, deleteEditableSelection, selectAllEditable } from './lib/contextMenu.js'
 
 function anyOverlayOpen() {
+  if (document.querySelector(".moon-ask")) return true
   const m = state.modals
-  return !!(m.canvas || m.review || m.command || m.settings || m.formula || m.orbital || m.mistake || m.history || m.studyTab || state.onboarding.open || state.onboarding.tour || state.announcement.open || state.noteInk.active || (state.dialog && state.dialog.open))
+  return !!(m.canvas || m.review || m.command || m.settings || m.formula || m.orbital || m.mistake || m.history || m.studyTab || state.onboarding.open || state.onboarding.tour || state.announcement.open || state.noteInk.active || (state.dialog && state.dialog.open) || state.backfill.open || state.importReport.open)
 }
 
 async function retry() {
@@ -213,6 +220,7 @@ function onDocDragLeave(e) {
   if (!docDragDepth) state.docDragOver = false
 }
 async function onDocDrop(e) {
+  if (e.defaultPrevented) { onDocDragEnd(); return }
   if (!dragHasFiles(e)) return
   e.preventDefault()
   docDragDepth = 0
@@ -220,8 +228,8 @@ async function onDocDrop(e) {
   if (anyOverlayOpen()) return
   const files = Array.from((e.dataTransfer && e.dataTransfer.files) || [])
   if (!files.length) return
-  const docs = files.filter(f => /\.(pdf|docx|doc)$/i.test(f.name || ''))
-  if (!docs.length) { toast('请拖入 PDF 或 Word 文件（.pdf / .docx / .doc）', 'info'); return }
+  const docs = files.filter(f => /\.(pdf|docx|doc|jpg|jpeg|png|bmp|webp)$/i.test(f.name || ''))
+  if (!docs.length) { toast('请拖入照片、PDF 或 Word 文件', 'info'); return }
   await importDroppedDocuments(docs)
 }
 
@@ -241,7 +249,7 @@ onMounted(() => {
   window.addEventListener('blur', onFlushPending)
   window.addEventListener('pagehide', onFlushPending)
   document.addEventListener('visibilitychange', onVisibilityFlush)
-  bootstrap()
+  bootstrap().catch(e => { state.bootError = (e && e.message) || String(e) || '启动失败' })
 })
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)

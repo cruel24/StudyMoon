@@ -107,6 +107,7 @@ function save() {
 }
 function onKeydown(e) {
   if (!open.value) return
+  if (e.isComposing) return
   if (e.key === 'Escape') {
     e.preventDefault()
     if (e.stopImmediatePropagation) e.stopImmediatePropagation(); else e.stopPropagation()

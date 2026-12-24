@@ -442,7 +442,8 @@ class StudyClock
 
     void SealDayLocked(string oldDate)
     {
-        if (string.IsNullOrEmpty(oldDate) || categorySeconds.Count == 0) return;
+        if (string.IsNullOrEmpty(oldDate)) return;
+        if (categorySeconds.Count == 0 && contextSeconds.Count == 0) return;
         EnsureDayLocked(oldDate);
         Dictionary<string, object> entry = history[oldDate];
         if (!entry.ContainsKey("categories")) entry["categories"] = new Dictionary<string, object>();
@@ -454,6 +455,17 @@ class StudyClock
             if (cats.TryGetValue(kv.Key, out cv)) { try { cur = Convert.ToInt64(cv, CultureInfo.InvariantCulture); } catch { } }
             // Sealing is idempotent: keep the larger of recorded vs snapshot, never double count.
             if (kv.Value > cur) cats[kv.Key] = kv.Value;
+        }
+        // contextSeconds（聊天/浏览/工作/娱乐等非学习场景停留）与 categorySeconds 走同一套幂等封存口径，
+        // 跨天补封进旧日 history 的 context；读取侧（Days 行构造）已回读 history.context。
+        if (!entry.ContainsKey("context")) entry["context"] = new Dictionary<string, object>();
+        Dictionary<string, object> ctx = MiniJson.Obj(entry["context"]);
+        foreach (KeyValuePair<string, long> kv in contextSeconds)
+        {
+            if (kv.Value <= 0) continue;
+            long cur = 0; object cv;
+            if (ctx.TryGetValue(kv.Key, out cv)) { try { cur = Convert.ToInt64(cv, CultureInfo.InvariantCulture); } catch { } }
+            if (kv.Value > cur) ctx[kv.Key] = kv.Value;
         }
     }
 

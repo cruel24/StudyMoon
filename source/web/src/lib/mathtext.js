@@ -419,3 +419,151 @@ export function backendChemSegments(res) {
   const arr = Array.isArray(res.segments) ? res.segments : []
   return arr.filter(x => x && x.original && x.latex).map(x => ({ original: String(x.original), latex: String(x.latex) }))
 }
+
+// ---------- V11.5 全局 LaTeX 规范化（纯函数；与宿主 FormulaNormalizer.cs 规则保持一致） ----------
+// 目标：分式统一 \frac、分段函数 cases、上下标、根号、单位 Å / °、化学式与离子电荷。
+// 只规范化公式/LaTeX 字符串，不回写 OCR 原文；输入无法识别时原样返回，绝不丢文本。
+
+const NORM_UNI_SUP = { '⁰': '0', '¹': '1', '²': '2', '³': '3', '⁴': '4', '⁵': '5', '⁶': '6', '⁷': '7', '⁸': '8', '⁹': '9', '⁺': '+', '⁻': '-', 'ⁿ': 'n', 'ⁱ': 'i' }
+const NORM_UNI_SUB = { '₀': '0', '₁': '1', '₂': '2', '₃': '3', '₄': '4', '₅': '5', '₆': '6', '₇': '7', '₈': '8', '₉': '9', '₊': '+', '₋': '-', 'ₐ': 'a', 'ₑ': 'e', 'ₒ': 'o', 'ₓ': 'x', 'ₕ': 'h', 'ₖ': 'k', 'ₗ': 'l', 'ₘ': 'm', 'ₙ': 'n', 'ₚ': 'p', 'ₛ': 's', 'ₜ': 't' }
+
+function convertUniScripts(s, map, wrap) {
+  let out = '', i = 0
+  while (i < s.length) {
+    if (map[s[i]]) {
+      let j = i, run = ''
+      while (j < s.length && map[s[j]]) { run += map[s[j]]; j++ }
+      out += wrap + '{' + run + '}'
+      i = j
+    } else { out += s[i]; i++ }
+  }
+  return out
+}
+
+// 保护 \ce{...} / \pu{...} / \text{...} / \mathrm{...} 等内部内容，避免分式/化学式规则误改
+function protectSpans(s, marker) {
+  const spans = []
+  const re = /\\(?:ce|pu|text|mathrm|mathbf|textbf|mathit|operatorname|unit|si)\{/g
+  let m
+  while ((m = re.exec(s))) {
+    const close = m.index + m[0].length
+    let depth = 1, j = close
+    while (j < s.length && depth > 0) {
+      if (s[j] === '\\') { j += 2; continue } // 转义 \{ \} 不计入配对
+      if (s[j] === '{') depth++
+      else if (s[j] === '}') depth--
+      j++
+    }
+    spans.push(s.slice(m.index, j))
+    s = s.slice(0, m.index) + marker + (spans.length - 1) + marker + s.slice(j)
+    re.lastIndex = m.index + marker.length + String(spans.length - 1).length + marker.length
+  }
+  return { s, spans }
+}
+
+function restoreSpans(s, spans, marker) {
+  spans.forEach((sp, idx) => {
+    s = s.split(marker + idx + marker).join(sp)
+  })
+  return s
+}
+
+// 分式：裸斜杠分式 → \frac。先排除日期、单位词元、退化分母；宁可漏转也不误伤单位/日期。
+function stripOuterPair(x) {
+  return x.replace(/^\((.*)\)$/, '$1').replace(/^\[(.*)\]$/, '$1')
+}
+
+// 常见单位缩写词元（两侧都在表内即判定为单位斜杠，不转分式）
+const UNIT_TOKENS = new Set(('mol mmol kmol g kg mg μg t L mL μL m cm mm μm km s ms min h N kN Pa kPa MPa J kJ kWh cal W kW V kV A mA Ω Hz MHz ppm ppb K C S T F Bq Gy Sv lx cd rad eV keV MeV rpm dB M mM').split(' '))
+
+function normalizeFractions(s) {
+  // 三段日期（YYYY/MM/DD、YY/MM/DD、MM/DD/YY，允许前后有任意非数字/非斜杠上下文）整段掩码保护，
+  // a/b 规则不得从日期内部截取（避免 "日期 2024/06/15" 被打成 2024/0\frac{6}{15}）
+  const dateRe = /(?<![\d/])\d{1,4}\/\d{1,2}\/\d{1,2}(?![\d/])/g
+  const alt = [...UNIT_TOKENS].sort((a, b) => b.length - a.length).join('|')
+  const group = '\\([^()]*\\)|\\[[^\\[\\]]*\\]'
+  const unitRe = new RegExp('(' + alt + ')\\s*/\\s*(' + group + '|' + alt + ')(?![A-Za-z0-9])', 'g')
+  const masked = []
+  const maskedS = s
+    .replace(dateRe, whole => { masked.push(whole); return '\u0002' + (masked.length - 1) + '\u0002' })
+    .replace(unitRe, whole => { masked.push(whole); return '\u0002' + (masked.length - 1) + '\u0002' })
+  // 数字段禁止前导 0，避免把日期 2024/06 误当分式
+  const num = String.raw`(?:(?!0\d)\d{1,3}(?:\.\d+)?|[A-Za-zπθλμνρσφωΔΩ]|\([^/{}]+\)|\[[^/{}]+\])`
+  const re = new RegExp('(' + num + ')\\s*/\\s*(' + num + ')(?![A-Za-z0-9])', 'g')
+  let out = maskedS.replace(re, (whole, a, b) => {
+    const A = a.trim(), B = b.trim()
+    if (A === '' || B === '' || A === '0' || B === '0') return whole // 退化 / 除零不转
+    return '\\frac{' + stripOuterPair(A) + '}{' + stripOuterPair(B) + '}'
+  })
+  out = out.replace(/\u0002(\d+)\u0002/g, (_, i) => masked[+i])
+  return out
+}
+
+// 元素符号边界判定：单元素离子（Fe3+、Cu2+、Cl-）数字归电荷；多元素分子式（NO3-、SO42-）按下标/电荷拆分
+function isSimpleIon(el, prev) {
+  if (!ELEMENTS.has(el)) return false
+  return prev === '' || /[ +\-(\[\]\\]/.test(prev)
+}
+
+// 单位：Å / ° / 化学式上下标与离子电荷
+function normalizeUnitsAndChem(s) {
+  // 0.4 Å / 0.4A → 0.4\,\text{Å}
+  s = s.replace(/(\d(?:\.\d+)?)\s*Å/g, '$1\\,\\text{Å}')
+  // 裸 A：仅小数/非整数数值按埃 Å（如 0.4 A）；整数 A 视为安培单位，不转（10 A 保留）
+  s = s.replace(/(\d+\.\d+)\s+A(?![A-Za-z])/g, '$1\\,\\text{Å}')
+  // 温度：37℃ / 25°C → ^{\circ}\mathrm{C}；90° → ^{\circ}
+  s = s.replace(/(\d(?:\.\d+)?)\s*°C/g, '$1\\,^{\\circ}\\mathrm{C}')
+  s = s.replace(/(\d(?:\.\d+)?)\s*℃/g, '$1\\,^{\\circ}\\mathrm{C}')
+  s = s.replace(/(\d(?:\.\d+)?)\s*°/g, '$1\\,^{\\circ}')
+  // 化学式：尾随数字 + 电荷。单元素离子数字归电荷；多元素分子式 ≥2 位时末位为电荷、其余为下标，单数字全为下标、电荷 ±1
+  s = s.replace(/([A-Z][a-z]?)(\d+)([+-])(?=\s|$|\\)/g, (whole, el, digits, sign, idx) => {
+    const prev = idx > 0 ? s[idx - 1] : ''
+    let sub, sup
+    if (isSimpleIon(el, prev)) { sub = ''; sup = digits + sign }
+    else if (digits.length >= 2) { sub = digits.slice(0, -1); sup = digits.slice(-1) + sign }
+    else { sub = digits; sup = sign }
+    return el + (sub ? '_{' + sub + '}' : '') + '^{' + sup + '}'
+  })
+  // 无数字裸电荷：单元素离子（Cl-、OH-、Na+）与多元素词尾（CH3COO-）补 ±1 上标
+  s = s.replace(/([A-Z][a-z]?)([+-])(?=\s|$|\\)/g, (whole, el, sign, idx) => {
+    let body = '', tail = el
+    if (!ELEMENTS.has(el) && el.length === 2 && ELEMENTS.has(el[1])) { body = el[0]; tail = el[1] }
+    const prev = idx > 0 ? s[idx - 1] : ''
+    if (/[A-Za-z0-9]/.test(prev) || isSimpleIon(tail, prev)) return body + tail + '^{' + sign + '}'
+    return whole
+  })
+  // 配合物括号收尾电荷：[Fe(CN)6]3- → ]^{3-}
+  s = s.replace(/\](\d*)([+-])(?=\s|$|\\)/g, (whole, digits, sign) => ']^{' + digits + sign + '}')
+  // 剩余元素后数字转下标
+  s = s.replace(/([A-Z][a-z]?)(\d+)(?![+-])(?=[A-Za-z\[\]()]|$|\s)/g, '$1_{$2}')
+  // 括号后的计量数转下标：(NH3)4 → (NH3)_{4}
+  s = s.replace(/\)(\d+)(?=[A-Za-z\[\]()]|$|\s)/g, ')_{$1}')
+  return s
+}
+
+function normalizeCases(s) {
+  // 统一 cases 换行间距；空环境不补造。guard 与规整正则同口径，兼容 \begin {cases} 带空格变体
+  if (/\\begin\s*\{cases\}/.test(s)) {
+    s = s.replace(/\\begin\s*\{cases\}/g, '\\begin{cases}')
+    s = s.replace(/\\end\s*\{cases\}/g, '\\end{cases}')
+    s = s.replace(/\\{2,}/g, ' \\\\ ')
+  }
+  return s
+}
+
+export function normalizeLatex(input) {
+  const raw = String(input ?? '').trim()
+  if (!raw) return ''
+  if (raw.indexOf('\\') < 0 && !/[0-9/°ÅA+-⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻₀₁₂₃₄₅₆₇₈₉]/.test(raw)) return raw
+  let s = raw
+  const marker = ''
+  const { s: protectedS, spans } = protectSpans(s, marker)
+  let t = protectedS
+  t = convertUniScripts(t, NORM_UNI_SUP, '^')
+  t = convertUniScripts(t, NORM_UNI_SUB, '_')
+  t = normalizeFractions(t)
+  t = normalizeUnitsAndChem(t)
+  t = normalizeCases(t)
+  t = t.replace(/\s{2,}/g, ' ').trim()
+  return restoreSpans(t, spans, marker)
+}

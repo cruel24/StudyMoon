@@ -1,15 +1,20 @@
 import katex from 'katex'
 import 'katex/contrib/mhchem'
 import 'katex/dist/katex.min.css'
+import { normalizeLatex } from './mathtext.js'
+import { katexTrustPolicy } from './trustPolicy.js'
+
+export { trustPolicy } from './trustPolicy.js'
 
 export function renderTex(tex, display = false) {
-  const src = String(tex ?? '')
+  // V11.5：渲染前统一规范化（\frac / cases / 上下标 / 单位 Å / ° / 化学式电荷），存量笔记里的非规范 LaTeX 也能正确渲染
+  const src = normalizeLatex(tex)
   try {
     return katex.renderToString(src, {
       displayMode: !!display,
       throwOnError: false,
       strict: false,
-      trust: true,
+      trust: katexTrustPolicy,
       output: 'htmlAndMathml',
       macros: { '\\degree': '^{\\circ}', '\\p': '\\partial', '\\d': '\\mathrm{d}' }
     })

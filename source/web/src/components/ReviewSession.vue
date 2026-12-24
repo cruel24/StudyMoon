@@ -155,6 +155,7 @@ import { SUBJECT_COLORS } from '../lib/doc.js'
 import { getSubjectProfile } from '../lib/subjects.js'
 import { priorityScore, isLeech, masteryLabel, relearnInsertIndex, reviewTipsFor, sessionPlan, lastResultSummary } from '../lib/review.js'
 import { schedule, RATINGS } from '../lib/fsrs.js'
+import { decideReviewKey } from '../lib/reviewKey.js'
 import MathText from './MathText.vue'
 
 const r = computed(() => state.modals.review)
@@ -356,25 +357,26 @@ function restart(scope) {
 }
 
 function onKey(e) {
-  if (!r.value || state.modals.settings || state.modals.mistake || state.modals.command) return
-  const tag = (e.target && e.target.tagName || '').toLowerCase()
-  if (tag === 'input' || tag === 'textarea' || (e.target && e.target.isContentEditable)) return
-  if (finished.value) return
-  if (e.code === 'Space') { e.preventDefault(); if (!r.value.revealed) reveal(); return }
-  if (r.value.revealed) {
-    if (e.key === '1') { e.preventDefault(); rate(1) }
-    else if (e.key === '2') { e.preventDefault(); rate(2) }
-    else if (e.key === '3') { e.preventDefault(); rate(4) }
-    else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); undoLast() }
-  }
-  if (e.key === 'Escape') { e.preventDefault(); tryExit() }
+  const act = decideReviewKey(
+    {
+      session: !!r.value,
+      overlayBlocked: !!(state.modals.settings || state.modals.mistake || state.modals.command),
+      finished: finished.value,
+      revealed: !!r.value.revealed
+    },
+    e
+  )
+  if (act === 'exit') { e.preventDefault(); e.stopPropagation(); tryExit(); return }
+  if (act === 'reveal') { e.preventDefault(); if (!r.value.revealed) reveal(); return }
+  if (act && act.action === 'rate') { e.preventDefault(); rate(act.level); return }
+  if (act === 'undo') { e.preventDefault(); undoLast() }
 }
 onMounted(() => {
-  window.addEventListener('keydown', onKey)
+  window.addEventListener('keydown', onKey, true)
   timer = setInterval(() => { nowTick.value = Date.now() }, 1000)
 })
 onBeforeUnmount(() => {
-  window.removeEventListener('keydown', onKey)
+  window.removeEventListener('keydown', onKey, true)
   if (timer) clearInterval(timer)
 })
 </script>

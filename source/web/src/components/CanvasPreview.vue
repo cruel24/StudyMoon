@@ -6,25 +6,35 @@
 
 <script setup>
 import { ref, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
-import { renderPageToCanvas, loadImage } from '../lib/canvasEngine.js'
+import { renderPageToCanvas, loadImage, photoPaths } from '../lib/canvasEngine.js'
 import { assetUrl } from '../lib/bridge.js'
 
 const props = defineProps({ page: { type: Object, required: true } })
 const wrap = ref(null)
 const cv = ref(null)
 let ro = null
-let bgImg = null
+let generation = 0
+let lastBg = ''
+const imageCache = new Map()
+function getImage(path) {
+  if (!path) return null
+  if (!imageCache.has(path)) imageCache.set(path, loadImage(assetUrl(path)).catch(() => null))
+  return imageCache.get(path)
+}
 let raf = 0
 
 async function render() {
+  const id = ++generation
   await nextTick()
   if (!cv.value) return
-  try {
-    if (props.page.bg) {
-      bgImg = await loadImage(assetUrl(props.page.bg))
-    } else bgImg = null
-  } catch (e) { bgImg = null }
-  renderPageToCanvas(cv.value, props.page, { bgImage: bgImg, width: cv.value.clientWidth || 520 })
+  const paths = photoPaths(props.page)
+  for (const path of imageCache.keys()) if (path !== props.page.bg && !paths.includes(path)) imageCache.delete(path)
+  if (lastBg && lastBg !== props.page.bg) imageCache.delete(lastBg)
+  lastBg = props.page.bg || ''
+  const bgImg = await getImage(props.page.bg)
+  const photos = new Map(await Promise.all(paths.map(async rel => [rel, await getImage(rel)])))
+  if (!cv.value || id !== generation) return
+  renderPageToCanvas(cv.value, props.page, { bgImage: bgImg, photos, width: cv.value.clientWidth || 520 })
 }
 
 function schedule() {

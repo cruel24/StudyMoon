@@ -167,7 +167,7 @@ import { Table, TableRow, TableHeader, TableCell } from '@tiptap/extension-table
 import Placeholder from '@tiptap/extension-placeholder'
 import {
   Brain, Star, Clock3, History, X, Plus, Moon, Trash2, RotateCcw, PenLine, House, Files, Search, FolderOpen, FileText, ChevronDown,
-  Copy, Scissors, ClipboardPaste, TextSelect, Bold, Italic, Highlighter, RemoveFormatting, Sparkles, Download, ZoomIn, ZoomOut, Maximize2, BookOpen
+  Copy, Scissors, ClipboardPaste, TextSelect, Bold, Italic, Highlighter, RemoveFormatting, Sparkles, Download, ZoomIn, ZoomOut, Maximize2, BookOpen, Wand2, FileType
 } from 'lucide-vue-next'
 import EditorToolbar from './EditorToolbar.vue'
 import NoteInkLayer from './NoteInkLayer.vue'
@@ -187,7 +187,8 @@ import {
   state, current, activeNotes, trashedNotes, showEditor, isTrashed, loadHistory, restoreNote, purgeNote, toggleFavorite, filterTag,
   removeTagFromCurrent, addTagToCurrent, updateCurrentMeta, flushSave, onDocUpdate, registerEditor, newNote, setView, clearFilters,
   setMode, selectNote, toast, subjectList, subjectColors, stopNoteInk, openStudyTabModal, setNoteZoom, openDocument,
-  copyText, readClipboardText, openImagePreview, runAi, toggleRight, enrichCurrentNote, exportCurrentMd, confirmDialog
+  copyText, readClipboardText, openImagePreview, runAi, toggleRight, enrichCurrentNote, exportCurrentMd, confirmDialog,
+  backfillCurrentNote, exportCurrentPlainText
 } from '../store.js'
 import { normalizeDocDeep, card, isPlaceholderText } from '../lib/doc.js'
 import { call, assetUrl } from '../lib/bridge.js'
@@ -342,6 +343,8 @@ function onEditorContextMenu(e) {
   items.push({ label: 'AI 整理当前笔记', desc: '按当前笔记内容重新生成学习卡片', icon: Sparkles, disabled: isTrashed.value, action: () => enrichCurrentNote() })
   items.push({ label: '复制笔记纯文本', desc: '复制当前笔记全部文字内容', icon: Copy, action: () => copyText(current.value.plain || '', { message: '已复制笔记纯文本' }) })
   items.push({ label: '导出 Markdown', desc: '导出当前笔记为 .md 文件', icon: Download, action: () => exportCurrentMd() })
+  items.push({ label: '另存为纯文本', desc: '把当前笔记正文导出为 .txt 文件', icon: FileType, action: () => exportCurrentPlainText() })
+  items.push({ label: '回填缺失结构', desc: '按正文重新分析并补齐标题 / 学科 / 知识点（不覆盖手填字段）', icon: Wand2, disabled: isTrashed.value, action: () => backfillCurrentNote() })
   items.push({ label: '历史版本', desc: '查看并恢复之前的编辑版本', icon: History, action: () => openHistory() })
   items.push({ sep: true })
   items.push({ group: '笔记视图 · 缩放 ' + Math.round(pageZoom.value * 100) + '%' })

@@ -37,7 +37,7 @@ export function boundsOfItem(it) {
     const x = Math.min(it.x1, it.x2) - pad, y = Math.min(it.y1, it.y2) - pad
     return { x, y, w: Math.abs(it.x2 - it.x1) + pad * 2, h: Math.abs(it.y2 - it.y1) + pad * 2 }
   }
-  if (it.type === 'rect') return { x: it.x, y: it.y, w: it.w, h: it.h }
+  if (it.type === 'rect' || it.type === 'photo') return { x: it.x, y: it.y, w: it.w, h: it.h }
   if (it.type === 'ellipse') return { x: it.cx - it.rx, y: it.cy - it.ry, w: it.rx * 2, h: it.ry * 2 }
   if (it.type === 'text') {
     const lines = String(it.text || '').split('\n')
@@ -58,8 +58,15 @@ export function boundsOfItems(items) {
   return { x: minX, y: minY, w: maxX - minX, h: maxY - minY }
 }
 
+export function shapeIsVisible(it, scale) {
+  if (it.type === 'line') return Math.hypot(it.x2 - it.x1, it.y2 - it.y1) * scale >= 4
+  const b = boundsOfItem(it)
+  return !!b && b.w * scale >= 4 && b.h * scale >= 4
+}
+
 export function hitItem(it, x, y, tol = 8) {
   if (!it) return false
+  if (it.type === 'photo') return x >= it.x && x <= it.x + it.w && y >= it.y && y <= it.y + it.h
   if (it.type === 'stroke') {
     const pts = it.points || []
     const r = tol + (it.width || 4) / 2
@@ -125,7 +132,7 @@ export function polygonSelect(items, poly) {
 export function translateItem(it, dx, dy) {
   if (it.type === 'stroke') it.points = it.points.map(p => p.length > 2 ? [p[0] + dx, p[1] + dy, ...p.slice(2)] : [p[0] + dx, p[1] + dy])
   else if (it.type === 'line') { it.x1 += dx; it.x2 += dx; it.y1 += dy; it.y2 += dy }
-  else if (it.type === 'rect' || it.type === 'text') { it.x += dx; it.y += dy }
+  else if (it.type === 'rect' || it.type === 'text' || it.type === 'photo') { it.x += dx; it.y += dy }
   else if (it.type === 'ellipse') { it.cx += dx; it.cy += dy }
   return it
 }
@@ -133,7 +140,7 @@ export function scaleItem(it, ox, oy, sx, sy) {
   const fx = v => ox + (v - ox) * sx, fy = v => oy + (v - oy) * sy
   if (it.type === 'stroke') { it.points = it.points.map(p => { const np = [fx(p[0]), fy(p[1])]; if (p.length > 2) np.push(...p.slice(2)); return np }); it.width = (it.width || 4) * Math.abs((sx + sy) / 2) }
   else if (it.type === 'line') { it.x1 = fx(it.x1); it.x2 = fx(it.x2); it.y1 = fy(it.y1); it.y2 = fy(it.y2) }
-  else if (it.type === 'rect') { const x2 = fx(it.x + it.w), y2 = fy(it.y + it.h); const nx = fx(it.x), ny = fy(it.y); it.x = Math.min(nx, x2); it.y = Math.min(ny, y2); it.w = Math.abs(x2 - nx); it.h = Math.abs(y2 - ny) }
+  else if (it.type === 'rect' || it.type === 'photo') { const x2 = fx(it.x + it.w), y2 = fy(it.y + it.h); const nx = fx(it.x), ny = fy(it.y); it.x = Math.min(nx, x2); it.y = Math.min(ny, y2); it.w = Math.abs(x2 - nx); it.h = Math.abs(y2 - ny) }
   else if (it.type === 'ellipse') { it.cx = fx(it.cx); it.cy = fy(it.cy); it.rx = Math.abs(it.rx * sx); it.ry = Math.abs(it.ry * sy) }
   else if (it.type === 'text') { it.x = fx(it.x); it.y = fy(it.y); it.size = Math.max(12, (it.size || 32) * Math.abs(sy)); if (it.textItem) it.scale = it.scale }
   return it
@@ -169,6 +176,7 @@ function densifyPoints(pts, radius) {
 export function eraseItems(items, x, y, radius, partial) {
   const out = []
   for (const it of items) {
+    if (it.type === 'photo') { out.push(it); continue }
     if (!partial || it.type !== 'stroke') {
       if (!hitItem(it, x, y, radius)) out.push(it)
       continue
@@ -178,8 +186,10 @@ export function eraseItems(items, x, y, radius, partial) {
     let touched = false; for (const p of raw) if (dist2(p, [x, y]) <= r2) { touched = true; break }
     if (!touched) {
       // 粗采样时顶点未落入圆内，但线段可能穿过橡皮：加密后再判定
-      const denseProbe = densifyPoints(raw, radius)
-      for (const p of denseProbe) if (dist2(p, [x, y]) <= r2) { touched = true; break }
+      for (let i = 1; i < raw.length; i++) {
+        const a = raw[i - 1], b = raw[i]
+        if (pointSegDist(x, y, a[0], a[1], b[0], b[1]) <= radius) { touched = true; break }
+      }
       if (!touched) { out.push(it); continue }
     }
     const pts = densifyPoints(raw, radius)
@@ -253,6 +263,18 @@ function drawPattern(ctx, w, h, type, yStart = 0) {
   }
 }
 
+// 题目批注顶部底图的显示矩形。旧页面没有 imgW/imgX 时保持铺满页宽，新页面按比例缩放并居中，避免长截图/竖图把书写区挤得很小。
+export function bgTopRect(page, img) {
+  const w = (page && page.w) || 1200, h = (page && page.h) || 560
+  const nw = (img && img.naturalWidth) || w, nh = (img && img.naturalHeight) || h
+  const ih = Math.max(40, Math.min(h, Number(page && page.imgH) || Math.min(h, w * nh / nw)))
+  const hasW = page && Number(page.imgW) > 0
+  const iw = hasW ? Math.min(w, Number(page.imgW)) : w
+  const ix = page && page.imgX != null ? Math.max(0, Math.min(w - iw, Number(page.imgX))) : (w - iw) / 2
+  const iy = page && page.imgY != null ? Math.max(0, Number(page.imgY)) : 0
+  return { x: ix, y: iy, w: iw, h: ih }
+}
+
 export function drawPaper(ctx, page, opts = {}) {
   const w = page.w || 1200, h = page.h || 560
   ctx.save()
@@ -261,11 +283,17 @@ export function drawPaper(ctx, page, opts = {}) {
   if (page.bg && img && img.complete && img.naturalWidth) {
     if (page.bgMode === 'top') {
       // 题目批注模式：原题截图固定在顶部，下方扩展可书写的点阵区域
-      const imgH = page.imgH || Math.min(h, w * img.naturalHeight / img.naturalWidth)
-      ctx.drawImage(img, 0, 0, w, imgH)
+      const rect = bgTopRect(page, img)
+      ctx.fillStyle = '#ffffff'; ctx.fillRect(rect.x, rect.y, rect.w, rect.h)
+      ctx.drawImage(img, rect.x, rect.y, rect.w, rect.h)
+      if (rect.w < w - 1) {
+        ctx.strokeStyle = 'rgba(180,170,255,.28)'; ctx.lineWidth = 1.5
+        ctx.strokeRect(rect.x, rect.y, rect.w, rect.h)
+      }
+      const splitY = rect.y + rect.h
       ctx.strokeStyle = 'rgba(180,170,255,.24)'; ctx.lineWidth = 1.5
-      ctx.beginPath(); ctx.moveTo(0, imgH); ctx.lineTo(w, imgH); ctx.stroke()
-      drawPattern(ctx, w, h, page.bgType || 'dots', imgH + 1)
+      ctx.beginPath(); ctx.moveTo(0, splitY); ctx.lineTo(w, splitY); ctx.stroke()
+      drawPattern(ctx, w, h, page.bgType || 'dots', splitY + 1)
       ctx.restore(); return
     }
     ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, w, h)
@@ -281,7 +309,7 @@ export function drawPaper(ctx, page, opts = {}) {
 function smoothStroke(ctx, pts) {
   if (!pts || !pts.length) return
   ctx.beginPath()
-  if (pts.length === 1) { ctx.arc(pts[0][0], pts[0][1], 0.6, 0, Math.PI * 2); ctx.fill(); return }
+  if (pts.length === 1) { ctx.arc(pts[0][0], pts[0][1], Math.max(0.5, ctx.lineWidth / 2), 0, Math.PI * 2); ctx.fill(); return }
   if (pts.length === 2) { ctx.moveTo(pts[0][0], pts[0][1]); ctx.lineTo(pts[1][0], pts[1][1]); ctx.stroke(); return }
   ctx.moveTo(pts[0][0], pts[0][1])
   for (let i = 1; i < pts.length - 1; i++) {
@@ -333,10 +361,18 @@ function smoothPressureStroke(ctx, pts, baseWidth) {
   ctx.moveTo(pmx, pmy); ctx.lineTo(last[0], last[1]); ctx.stroke()
 }
 
-export function drawItem(ctx, it) {
+export function drawItem(ctx, it, photos) {
   if (!it) return
   ctx.save()
-  if (it.type === 'stroke') {
+  if (it.type === 'photo') {
+    const img = photos?.get(it.rel)
+    if (img) ctx.drawImage(img, it.x, it.y, it.w, it.h)
+    else {
+      ctx.strokeStyle = '#ff879d'; ctx.strokeRect(it.x, it.y, it.w, it.h)
+      ctx.fillStyle = '#ff879d'; ctx.font = '16px sans-serif'
+      ctx.fillText('图片未加载', it.x + 6, it.y + 24, Math.max(1, it.w - 12))
+    }
+  } else if (it.type === 'stroke') {
     const tool = it.tool || 'pen'
     ctx.lineCap = tool === 'highlighter' ? 'round' : 'round'
     ctx.lineJoin = 'round'
@@ -383,7 +419,7 @@ export function drawItem(ctx, it) {
 }
 
 export function drawItems(ctx, items, opts = {}) {
-  for (const it of items || []) drawItem(ctx, it)
+  for (const it of items || []) drawItem(ctx, it, opts.photos)
   if (opts.selectedIds && opts.selectedIds.size) {
     const sel = (items || []).filter(it => opts.selectedIds.has(it.id))
     const b = boundsOfItems(sel)
@@ -406,6 +442,27 @@ export function drawSelectionBox(ctx, b, scale = 1) {
   ctx.restore()
 }
 
+// 无限画布可在原纸张外书写。预览、适应窗口、导出和 AI 取图共享同一范围。
+export function pageBounds(page) {
+  const b = page.infinite && boundsOfItems(orderedItems(page))
+  if (!b) return { x: 0, y: 0, w: page.w, h: page.h }
+  const x = Math.min(0, b.x - 24), y = Math.min(0, b.y - 24)
+  return { x, y, w: Math.max(page.w, b.x + b.w + 24) - x, h: Math.max(page.h, b.y + b.h + 24) - y }
+}
+
+export function photoPaths(page) {
+  return [...new Set(orderedItems(page).filter(it => it.type === 'photo' && it.rel).map(it => it.rel))]
+}
+
+function paintPage(ctx, page, opts, b) {
+  ctx.fillStyle = '#121827'
+  ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height)
+  const s = Math.min(ctx.canvas.width / b.w, ctx.canvas.height / b.h)
+  ctx.setTransform(s, 0, 0, s, (ctx.canvas.width - b.w * s) / 2 - b.x * s, (ctx.canvas.height - b.h * s) / 2 - b.y * s)
+  drawPaper(ctx, page, opts)
+  drawItems(ctx, orderedItems(page), { ...opts, scale: s })
+}
+
 export function renderPageToCanvas(canvas, page, opts = {}) {
   if (!canvas || !page) return
   const ratio = opts.pixelRatio || Math.min(window.devicePixelRatio || 1, 2)
@@ -413,19 +470,16 @@ export function renderPageToCanvas(canvas, page, opts = {}) {
   canvas.width = Math.round(cw * ratio); canvas.height = Math.round(ch * ratio)
   const ctx = canvas.getContext('2d')
   ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, canvas.width, canvas.height)
-  ctx.setTransform(canvas.width / page.w, 0, 0, canvas.height / page.h, 0, 0)
-  drawPaper(ctx, page, { bgImage: opts.bgImage })
-  drawItems(ctx, orderedItems(page), { selectedIds: opts.selectedIds, scale: canvas.width / page.w })
+  paintPage(ctx, page, opts, pageBounds(page))
 }
 
-export function pageToPng(page, bgImage, maxWidth = 1600) {
+export function pageToPng(page, bgImage, maxWidth = 1600, photos, crop = null) {
   const c = document.createElement('canvas')
-  const scale = Math.min(1, maxWidth / page.w)
-  c.width = Math.round(page.w * scale); c.height = Math.round(page.h * scale)
+  const b = crop || pageBounds(page)
+  const scale = Math.min(crop ? 3 : 1.5, maxWidth / b.w, 2 * maxWidth / b.h)
+  c.width = Math.max(1, Math.ceil(b.w * scale)); c.height = Math.max(1, Math.ceil(b.h * scale))
   const ctx = c.getContext('2d')
-  ctx.setTransform(scale, 0, 0, scale, 0, 0)
-  drawPaper(ctx, page, { bgImage })
-  drawItems(ctx, orderedItems(page))
+  paintPage(ctx, page, { bgImage, photos }, b)
   return c.toDataURL('image/png')
 }
 

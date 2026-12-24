@@ -222,9 +222,11 @@ async function insertImage() {
 function insertCanvas() {
   openCanvas({
     pages: [], mode: 'handwriting', title: '手写推导',
-    onSave: pages => {
-      if (props.editor) props.editor.chain().focus().insertContent({ type: 'handwritingBlock', attrs: { pages, title: '手写推导' } }).run()
-      toast('手写画板已嵌入笔记', 'success')
+    onSave: (pages, title) => {
+      if (!props.editor || props.editor.isDestroyed) return false
+      const ok = props.editor.chain().focus().insertContent({ type: 'handwritingBlock', attrs: { pages, title: title || '手写推导' } }).run()
+      if (ok) toast('手写画板已嵌入笔记', 'success')
+      return ok
     }
   })
 }
@@ -236,7 +238,7 @@ function boardPick(kind) {
   if (kind === 'independent') {
     openCanvas({
       pages: [], mode: 'handwriting', title: '独立画板',
-      onSave: async pages => { if (pages && pages.length) await saveCanvasDraftAsNote(pages, '独立画板') }
+      onSave: (pages, title) => pages?.length ? saveCanvasDraftAsNote(pages, title || '独立画板') : false
     })
   }
 }

@@ -105,9 +105,9 @@
 </template>
 
 <script setup>
-import { ref, computed } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { LoaderCircle, CircleAlert, CircleDot, ShieldCheck, CloudOff, Clock3, Sparkles, Eye, X, Settings2, MoonStar, Archive, Timer, ChartLine } from 'lucide-vue-next'
-import { state, current, saveNow, studyMakeup, dismissStudyRemind, studyBehaviorCorrect, openStudyMini, openTimeView } from '../store.js'
+import { state, current, saveNow, studyMakeup, dismissStudyRemind, studyBehaviorCorrect, openStudyMini } from '../store.js'
 
 const studyOpen = ref(false)
 const saveStatus = computed(() => {
@@ -269,6 +269,9 @@ async function doPausedMakeup() { const r = pausedRemind.value; await studyMakeu
 function openStudySettings() { studyOpen.value = false; state.settingsTab = 'study'; state.modals.settings = true }
 function openMini() { studyOpen.value = false; openStudyMini(false) }
 function openTimeStats() { studyOpen.value = false; state.nav.view = 'time' }
+function onShellKeydown(e) { if (e.isComposing) return; if (e.key === 'Escape') studyOpen.value = false }
+onMounted(() => window.addEventListener('keydown', onShellKeydown, true))
+onBeforeUnmount(() => window.removeEventListener('keydown', onShellKeydown, true))
 </script>
 
 <style scoped>

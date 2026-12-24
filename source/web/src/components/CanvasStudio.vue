@@ -1,14 +1,15 @@
 <template>
   <Teleport to="body">
     <Transition name="fade">
-      <div v-if="modal" class="cs-overlay" :class="{ mini: mini }" @pointerdown.self="onMaskDown">
-        <div class="cs-shell" :class="{ mini }" :style="shellStyle" data-testid="canvas-shell">
+      <div v-if="modal" class="cs-overlay" :class="{ mini: mini }" @pointerdown.self="onMaskDown"
+      @dragenter.prevent.stop="onPhotoDragEnter" @dragover.prevent.stop="onPhotoDragOver" @dragleave.prevent.stop="onPhotoDragLeave" @drop.prevent.stop="onPhotoDrop">
+        <div class="cs-shell" :class="{ mini }" :style="shellStyle" data-testid="canvas-shell" :inert="saving">
           <!-- ===== 顶栏 ===== -->
           <header class="cs-top" :class="{ 'cs-mini-drag': mini }" @pointerdown="onTopPointerDown" @dblclick="onTopDblClick">
             <div class="cs-title-area">
               <span class="cs-logo" :class="{ anno: mode === 'annotation' }"><PenTool :size="15" /></span>
               <span v-if="mini" class="cs-mini-title" :title="title">{{ title || '画板小窗' }}</span>
-              <input v-else v-model="title" class="cs-title-input" maxlength="40" spellcheck="false" aria-label="画板标题" />
+              <input v-else v-model="title" class="cs-title-input" maxlength="40" spellcheck="false" aria-label="画板标题" @input="dirty = true" />
               <span v-if="!mini" class="cs-badge" :class="{ anno: mode === 'annotation' }">{{ mode === 'annotation' ? '题目批注' : (page && page.infinite ? '无限画布' : '手写画板') }}</span>
               <span v-if="dirty" class="cs-dirty">未保存</span>
               <span v-if="mini" class="cs-mini-tag">小窗 · 可拖动</span>
@@ -25,7 +26,9 @@
               <select class="cs-select cs-wide-only" :value="page && page.bgType" title="纸张样式" @change="setPaperType($event.target.value)">
                 <option v-for="p in PAPER_TYPES" :key="p.id" :value="p.id">{{ p.name }}纸</option>
               </select>
-              <button class="cs-btn cs-wide-only" title="选择图片作为当前页底图" @click="setBackground"><ImagePlus :size="14" />底图</button>
+              <button class="cs-btn cs-mini-keep" data-testid="canvas-photo" title="插入可移动的照片，也可以拖入或粘贴图片" @click="insertPhoto()"><ImagePlus :size="15" /><span v-if="!mini">插图</span></button>
+              <button class="cs-btn active cs-mini-keep" data-testid="canvas-ask" title="附上当前页或套索选区，向所选 AI 提问" @click="askBoard">AI<span v-if="!mini">{{ selected.size ? '问选区' : '解题' }}</span></button>
+              <button class="cs-btn cs-wide-only" title="选择图片作为当前页底图" @click="setBackground">底图</button>
               <button v-if="page && page.bg" class="cs-icon-btn danger cs-wide-only" title="移除当前页底图" @click="clearBackground"><ImageOff :size="15" /></button>
               <button class="cs-btn cs-wide-only" :class="{ active: showLayers }" title="笔迹图层管理" @click="toggleLayers"><Layers :size="14" />图层</button>
               <button class="cs-btn cs-wide-only" :class="{ active: !!hwPanel }" title="M3 手写识别：识别套索选中的笔迹；未选择时识别当前页全部可见笔迹" @click="recognizeHandwriting"><ScanText :size="14" />识别手写</button>
@@ -97,6 +100,10 @@
                   <span class="opt-note strong">套索选择</span>
                   <span class="opt-note">圈住笔迹选中 · 拖动移动 · 拖角点缩放 · Delete 删除{{ selected.size ? ' · 已选 ' + selected.size + ' 个对象' : '' }}</span>
                   <button class="cs-btn mini primary" @click="recognizeHandwriting"><ScanText :size="12" />{{ selected.size ? '识别所选' : '识别全部手写' }}</button>
+                  <template v-if="selectedPhotos.length">
+                    <button class="cs-btn mini" title="把选中的参考图移到最上层，方便压在原题上比对" @click="moveSelectedPhotos('front')">照片置顶</button>
+                    <button class="cs-btn mini" title="把选中的参考图移到最下层" @click="moveSelectedPhotos('back')">置底</button>
+                  </template>
                   <button v-if="selected.size" class="cs-btn mini" @click="deleteSelected"><Trash2 :size="12" />删除所选</button>
                 </template>
                 <template v-else-if="tool === 'laser'">
@@ -180,7 +187,7 @@
               </Transition>
 
               <!-- 提示 -->
-              <div v-if="mode === 'annotation' && page && page.bgMode === 'top' && !page.items.length" class="cs-hint card-glass"><Lightbulb :size="13" /> 原题已锁定为顶部底图，在下方空白区域直接手写计算；写到边缘时滚轮缩小或按住空格拖动画布。</div>
+              <div v-if="mode === 'annotation' && page && page.bgMode === 'top' && !page.items.length" class="cs-hint card-glass"><Lightbulb :size="13" /> 原题已锁定为顶部底图，可在下方手写，也可把参考图/草稿图直接拖入画板；写到边缘时滚轮缩小或按住空格拖动画布。</div>
               <div v-else-if="tool === 'lasso' && !selected.size && !textEdit" class="cs-hint bottom card-glass"><Info :size="13" /> 用套索圈住笔迹即可选中；选中后拖动移动、拖四角缩放、按 Delete 删除。</div>
               <div v-if="panning || spaceDown" class="cs-pan-badge">拖动画布中 · 滚轮缩放</div>
 
@@ -190,7 +197,12 @@
                 <button class="zoom-pct" title="点击适应窗口" @click="fitView()">{{ Math.round(view.scale * 100) }}%</button>
                 <button title="放大" @click="zoomBy(0.12)"><ZoomIn :size="14" /></button>
                 <span class="zsep"></span>
-                <button title="适应窗口" @click="fitView()"><Maximize2 :size="14" /></button>
+                <button title="适应窗口 (F)" @click="fitView()"><Maximize2 :size="14" /></button>
+                <template v-if="mode === 'annotation' && page && page.bgMode === 'top'">
+                  <span class="zsep"></span>
+                  <button class="zoom-txt" data-testid="anno-focus-bg" title="放大查看顶部原题" @click="focusAnnotation('bg')">看原题</button>
+                  <button class="zoom-txt" data-testid="anno-focus-write" title="定位到下方书写区" @click="focusAnnotation('write')">回书写</button>
+                </template>
               </div>
 
               <!-- 画板小窗快捷工具条 -->
@@ -227,6 +239,13 @@
             </div>
             <div class="cs-tip">{{ toolTip }}</div>
           </footer>
+          <div v-if="photoDragOver" class="cs-drop-mask" data-testid="canvas-drop-mask">
+            <div class="cs-drop-card">
+              <span class="cs-drop-ico"><ImagePlus :size="26" /></span>
+              <b>松开鼠标，把图片放进{{ mode === 'annotation' ? '这张批注页' : '画板' }}</b>
+              <small>支持一次拖入多张 PNG / JPG / WebP / BMP / GIF；落点处会成为图片中心，可继续拖动、缩放或圈选移动。</small>
+            </div>
+          </div>
           <span v-if="mini" class="cs-mini-resize" data-testid="canvas-mini-resize" title="拖动调整小窗大小" @pointerdown.stop.prevent="startMiniResize"></span>
         </div>
       </div>
@@ -250,9 +269,9 @@ import { containsMathSyntax } from '../lib/mathtext.js'
 import {
   PAPER_TYPES, INK_COLORS, HIGHLIGHT_COLORS, makePage, newPageId, newItemId, ensureLayers, layerOf, orderedItems,
   drawPaper, drawItem, drawItems, drawSelectionBox, boundsOfItems, boundsOfItem, hitItem, polygonSelect,
-  translateItem, scaleItem, eraseItems, renderPageToCanvas, pageToPng, loadImage
+  translateItem, scaleItem, eraseItems, pageBounds, photoPaths, shapeIsVisible, pageToPng, loadImage, bgTopRect
 } from '../lib/canvasEngine.js'
-import { assetUrl, call } from '../lib/bridge.js'
+import { assetUrl, call, isHost } from '../lib/bridge.js'
 import { jpegPagesToPdfBase64, normalizePngBase64 } from '../lib/pdf.js'
 
 const modal = computed(() => state.modals.canvas)
@@ -295,6 +314,7 @@ const pageIndex = ref(0)
 const title = ref('手写画板')
 const mode = ref('handwriting')
 const dirty = ref(false)
+const saving = ref(false)
 const showLayers = ref(false)
 const exportOpen = ref(false)
 const exporting = ref(false)
@@ -326,10 +346,13 @@ const mini = ref(false)
 const miniBox = reactive({ x: 0, y: 0, w: 480, h: 400 })
 const miniDragging = ref(false)
 const miniDrag = { mode: 'move', sx: 0, sy: 0, ox: 0, oy: 0, ow: 0, oh: 0 }
+const photoDragOver = ref(false)
+const photoDragDepth = { n: 0 }
+let photoBusy = false
 const shellStyle = computed(() => mini.value ? {
   position: 'fixed', left: miniBox.x + 'px', top: miniBox.y + 'px', width: miniBox.w + 'px', height: miniBox.h + 'px', maxWidth: 'none'
 } : {})
-const miniTools = computed(() => ['pen', 'pencil', 'highlighter', 'eraser', 'shape', 'hand'].map(id => TOOLS.find(t => t.id === id)).filter(Boolean))
+const miniTools = computed(() => ['pen', 'pencil', 'highlighter', 'eraser', 'lasso', 'shape', 'hand'].map(id => TOOLS.find(t => t.id === id)).filter(Boolean))
 const miniColors = computed(() => ['#e9e6ff', '#b4a1ff', '#66d9b7', '#ffd18b', '#ff879d', '#8fcaff'])
 
 const page = computed(() => pages.value[pageIndex.value] || null)
@@ -382,6 +405,10 @@ const selBounds = computed(() => {
   const pg = page.value; if (!pg || !selected.value.size) return null
   return boundsOfItems((pg.items || []).filter(it => selected.value.has(it.id)))
 })
+const selectedPhotos = computed(() => {
+  const pg = page.value; if (!pg || !selected.value.size) return []
+  return (pg.items || []).filter(it => it.type === 'photo' && selected.value.has(it.id))
+})
 const charList = computed(() => Array.from(String((hwPanel.value && hwPanel.value.edited) || '')))
 const cursor = computed(() => {
   if (panning.value) return 'grabbing'
@@ -394,7 +421,7 @@ const cursor = computed(() => {
 const cursorRing = computed(() => {
   if (!modal.value || !hover.visible || panning.value || spaceDown.value || textEdit.value) return null
   if (tool.value === 'eraser') {
-    const d = Math.max(10, eraserSize.value * view.scale)
+    const d = Math.max(10, eraserSize.value)
     return { kind: eraserMode.value === 'whole' ? 'eraser whole' : 'eraser', size: d, left: hover.x - d / 2, top: hover.y - d / 2 }
   }
   if (tool.value === 'pen' || tool.value === 'pencil' || tool.value === 'highlighter') {
@@ -418,6 +445,7 @@ let pinch = null
 let hlAuto = false
 let initSeq = 0
 const bgCache = new Map()
+const photos = new Map()
 function clamp(v, a, b) { return Math.max(a, Math.min(b, v)) }
 function deep(o) { return JSON.parse(JSON.stringify(o)) }
 function requestRender() { if (!raf && mounted.value) raf = requestAnimationFrame(render) }
@@ -426,7 +454,7 @@ function bgImageOf(pg) {
   if (!pg || !pg.bg) return null
   const rec = bgCache.get(pg.bg)
   if (rec && rec.img) return rec.img
-  if (!rec || !rec.loading) ensureBg(pg)
+  if (!rec) ensureBg(pg)
   return null
 }
 async function ensureBg(pg) {
@@ -462,11 +490,29 @@ function fitView() {
   if (!c || !pg) return
   const cw = c.clientWidth, ch = c.clientHeight
   if (!cw || !ch) return
-  const pad = 40
-  const s = clamp(Math.min((cw - pad * 2) / pg.w, (ch - pad * 2) / pg.h), 0.15, 2)
+  const b = pageBounds(pg)
+  const s = clamp(Math.min((cw - 32) / b.w, (ch - 105) / b.h), 0.01, 2)
   view.scale = s
-  view.tx = (cw - pg.w * s) / 2
-  view.ty = (ch - pg.h * s) / 2
+  view.tx = (cw - b.w * s) / 2 - b.x * s
+  view.ty = (ch - b.h * s) / 2 - b.y * s + 6
+  requestRender()
+}
+
+function focusAnnotation(kind) {
+  const pg = page.value, c = cv.value
+  if (!pg || !c || pg.bgMode !== 'top') return
+  const r = bgTopRect(pg, bgImageOf(pg) || { naturalWidth: pg.w, naturalHeight: pg.h })
+  let b
+  if (kind === 'bg') b = { x: Math.max(0, r.x - 14), y: Math.max(0, r.y - 14), w: r.w + 28, h: r.h + 28 }
+  else {
+    const top = Math.max(0, Math.min(pg.h - 40, r.y + r.h + 1))
+    b = { x: 0, y: top, w: pg.w, h: Math.max(40, pg.h - top) }
+  }
+  const cw = c.clientWidth, ch = c.clientHeight
+  const s = clamp(Math.min((cw - 36) / b.w, (ch - 118) / b.h), 0.05, 3)
+  view.scale = s
+  view.tx = (cw - b.w * s) / 2 - b.x * s
+  view.ty = (ch - b.h * s) / 2 - b.y * s + 4
   requestRender()
 }
 
@@ -482,7 +528,7 @@ function zoomBy(delta) {
   view.scale = ns
   requestRender()
 }
-function zoomRange() { return page.value && page.value.infinite ? [0.05, 12] : [0.15, 5] }
+function zoomRange() { return page.value && page.value.infinite ? [Math.min(0.05, view.scale), 12] : [Math.min(0.15, view.scale), 5] }
 function onWheel(e) {
   if (!page.value) return
   const c = cv.value; const r = c.getBoundingClientRect()
@@ -510,11 +556,22 @@ function pushHistory() {
   hIndex.value = h.length - 1
   dirty.value = true
 }
+// 撤销/重做恢复快照后，把快照里有、但渲染缓存中尚未加载的参考图补载，避免显示「图片未加载」占位
+function ensurePhotosFor(pgs) {
+  const rels = new Set()
+  for (const pg of pgs || []) for (const it of pg.items || []) if (it.type === 'photo' && it.rel) rels.add(it.rel)
+  for (const rel of rels) {
+    if (!photos.has(rel)) {
+      loadImage(assetUrl(rel)).then(img => { photos.set(rel, img); requestRender() }).catch(() => {})
+    }
+  }
+}
 function applySnap(s) {
   const o = JSON.parse(s)
   o.pages.forEach(pg => ensureLayers(pg))
   pages.value = o.pages
   pageIndex.value = Math.min(o.pageIndex, o.pages.length - 1)
+  ensurePhotosFor(o.pages)
   selected.value = new Set()
   draft.value = null
   act = null
@@ -537,7 +594,7 @@ function redo() {
 // ---------- 渲染 ----------
 function drawInfinitePattern(ctx, x0, y0, x1, y1, type) {
   ctx.save()
-  if (type === 'blank') { ctx.restore(); return }
+  if (type === 'blank' || view.scale < 0.08) { ctx.restore(); return }
   if (type === 'dots') {
     ctx.fillStyle = 'rgba(197,180,255,.16)'
     const step = 28
@@ -595,7 +652,8 @@ function render() {
       const w = pg.w || 1200, h = pg.h || 720
       let ix = 0, iy = 0, iw = w, ih = h
       if (pg.bgMode === 'top') {
-        ih = pg.imgH || Math.min(h, w * bgImg.naturalHeight / bgImg.naturalWidth)
+        const r = bgTopRect(pg, bgImg)
+        ix = r.x; iy = r.y; iw = r.w; ih = r.h
       } else {
         const s = Math.min(w / bgImg.naturalWidth, h / bgImg.naturalHeight)
         iw = bgImg.naturalWidth * s; ih = bgImg.naturalHeight * s
@@ -611,7 +669,7 @@ function render() {
       ctx.strokeRect(ix, iy, iw, ih)
       ctx.restore()
     }
-    drawItems(ctx, orderedItems(pg))
+    drawItems(ctx, orderedItems(pg), { photos })
     if (draft.value) drawItem(ctx, draft.value)
   } else {
     ctx.save()
@@ -621,7 +679,7 @@ function render() {
     ctx.save()
     ctx.beginPath(); ctx.rect(0, 0, pg.w, pg.h); ctx.clip()
     drawPaper(ctx, pg, { bgImage: bgImg })
-    drawItems(ctx, orderedItems(pg))
+    drawItems(ctx, orderedItems(pg), { photos })
     if (draft.value) drawItem(ctx, draft.value)
     ctx.restore()
   }
@@ -793,6 +851,10 @@ function onPointerDown(e) {
   try { c.setPointerCapture(e.pointerId) } catch (_) {}
   const pos = evPos(e)
   const t = tool.value
+  if (!pg.infinite && ['pen','pencil','highlighter','shape','text'].includes(t) && (pos.x < 0 || pos.y < 0 || pos.x > pg.w || pos.y > pg.h)) {
+    toast('已超出纸张，开启「无限画布」即可在这里书写', 'info')
+    return
+  }
 
   if (t === 'pen' || t === 'pencil' || t === 'highlighter') {
     const layer = activeLayer.value
@@ -915,6 +977,10 @@ function onPointerMove(e) {
     let sy = (pos.y - act.ay) / (act.hy - act.ay)
     if (!isFinite(sx)) sx = 1
     if (!isFinite(sy)) sy = 1
+    if (act.orig.some(it => it.type === 'photo') || e.shiftKey) {
+      const dx = act.hx - act.ax, dy = act.hy - act.ay
+      sx = sy = Math.max(0.07, (sx * dx * dx + sy * dy * dy) / Math.max(0.01, dx * dx + dy * dy))
+    }
     const minS = 0.07
     if (Math.abs(sx) < minS) sx = (sx < 0 ? -1 : 1) * minS
     if (Math.abs(sy) < minS) sy = (sy < 0 ? -1 : 1) * minS
@@ -960,10 +1026,8 @@ function onPointerUp(e) {
   if (a.type === 'shape') {
     draft.value = null
     const it = a.item
-    let ok = false
-    if (it.type === 'line') ok = Math.hypot(it.x2 - it.x1, it.y2 - it.y1) * view.scale >= 4
-    else ok = Math.abs(it.w) * view.scale >= 4 && Math.abs(it.h) * view.scale >= 4
-    if (pg && ok) { pg.items.push(it); pushHistory() }
+    updateShape(it, a.start, evPos(e))
+    if (pg && shapeIsVisible(it, view.scale)) { pg.items.push(it); pushHistory() }
     requestRender(); return
   }
   if (a.type === 'erase') {
@@ -1032,7 +1096,7 @@ function eraseAt(x, y) {
   let next
   if (eraserMode.value === 'whole') {
     const tol = Math.max(4, eraserSize.value * 0.5) / view.scale
-    next = target.filter(it => !hitItem(it, x, y, tol))
+    next = target.filter(it => it.type === 'photo' || !hitItem(it, x, y, tol))
   } else {
     const radius = Math.max(3, eraserSize.value * 0.5) / view.scale
     next = eraseItems(target, x, y, radius, true)
@@ -1066,8 +1130,7 @@ function startScale(handle, pos, b) {
   if (!indices.length) return
   const ax = handle.includes('l') ? b.x + b.w : b.x
   const ay = handle.includes('t') ? b.y + b.h : b.y
-  const hx = handle.includes('l') ? b.x : b.x + b.w
-  const hy = handle.includes('t') ? b.y : b.y + b.h
+  const hx = pos.x, hy = pos.y
   act = { type: 'scale', handle, indices, orig, ax, ay, hx, hy, moved: false }
   requestRender()
 }
@@ -1177,6 +1240,15 @@ function deleteSelected() {
   selected.value = new Set()
   pushHistory(); requestRender()
 }
+function moveSelectedPhotos(dir) {
+  const pg = page.value; if (!pg) return
+  const ids = new Set(selectedPhotos.value.map(it => it.id)); if (!ids.size) return
+  const keep = [], move = []
+  for (const it of pg.items || []) (ids.has(it.id) ? move : keep).push(it)
+  pg.items = dir === 'front' ? keep.concat(move) : move.concat(keep)
+  pushHistory(); requestRender()
+  toast(dir === 'front' ? '已把选中的照片移到同一图层最上层' : '已把选中的照片移到同一图层最下层', 'success')
+}
 
 // ---------- 图层 ----------
 function layerById(id) { const pg = page.value; return pg ? pg.layers.find(l => l.id === id) : null }
@@ -1199,6 +1271,7 @@ function toggleLayerVisibleById(id) {
 function toggleLayerLockById(id) {
   const l = layerById(id); if (!l) return
   l.locked = !l.locked
+  setSelected([])
   pushHistory(); requestRender()
 }
 async function renameLayerById(id) {
@@ -1243,6 +1316,10 @@ function addPage() {
   if (textEdit.value) commitText()
   const cur = page.value
   const pg = makePage({ w: cur ? cur.w : 1200, h: cur ? cur.h : 720, bgType: cur ? cur.bgType : 'dots', infinite: cur ? !!cur.infinite : false })
+  if (mode.value === 'annotation' && cur && cur.bg && cur.bgMode === 'top') {
+    pg.bg = cur.bg; pg.bgMode = 'top'
+    for (const k of ['imgH', 'imgW', 'imgX', 'imgY']) if (cur[k] != null) pg[k] = cur[k]
+  }
   const ls = ensureLayers(pg)
   pg.activeId = ls[ls.length - 1].id
   pages.value.splice(pageIndex.value + 1, 0, pg)
@@ -1297,20 +1374,224 @@ function toggleInfinite() {
   toast(pg.infinite ? '已切换为无限画布：按住空格拖动平移、滚轮缩放；底图与笔迹会一起移动缩放' : '已切换为固定纸张：笔迹限制在当前页面内', 'info')
 }
 
+// 只持久化宿主管理的相对路径，避免快照和撤销历史重复复制原图。
+const PHOTO_MIME_RE = /^image\/(png|jpe?g|webp|bmp|gif)$/i
+const PHOTO_EXT_RE = /\.(png|jpe?g|webp|bmp|gif)$/i
+function isPhotoFile(file) {
+  if (!file) return false
+  return PHOTO_MIME_RE.test(file.type || '') || (!file.type && PHOTO_EXT_RE.test(file.name || ''))
+}
+function hasFileDrag(e) {
+  const dt = e && e.dataTransfer
+  if (!dt) return false
+  const types = Array.from(dt.types || [])
+  if (types.includes('Files')) return true
+  if (dt.items && Array.from(dt.items).some(it => it && it.kind === 'file')) return true
+  return false
+}
+function filesFromTransfer(dt) {
+  if (!dt) return []
+  const direct = Array.from(dt.files || [])
+  if (direct.length) return direct
+  return Array.from(dt.items || []).filter(it => it && it.kind === 'file').map(it => { try { return it.getAsFile() } catch (e) { return null } }).filter(Boolean)
+}
+function fileToDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(reader.result)
+    reader.onerror = () => reject(new Error('无法读取图片'))
+    reader.readAsDataURL(file)
+  })
+}
+function ensurePhotoLayer(pg) {
+  const cur = activeLayer.value
+  if (cur && !cur.locked && cur.visible !== false) return cur
+  let layer = pg.layers.find(l => l.visible !== false && !l.locked)
+  if (!layer) {
+    const id = 'L' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5)
+    layer = { id, name: '图片参考', visible: true, locked: false }
+    pg.layers.push(layer)
+  }
+  pg.activeId = layer.id
+  return layer
+}
+function dropPoint(e) {
+  const c = cv.value; if (!c) return null
+  const r = c.getBoundingClientRect()
+  if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) return null
+  return evPos(e)
+}
+function placePhoto(pg, layer, rel, img, pos, ordinal = 0, total = 1) {
+  const c = cv.value
+  const cw = c ? c.clientWidth : 900, ch = c ? c.clientHeight : 600
+  const scale = Math.max(0.03, Math.min(1,
+    pg.w * 0.8 / img.naturalWidth, pg.h * 0.74 / img.naturalHeight,
+    cw * 0.64 / Math.max(view.scale, 0.01) / img.naturalWidth,
+    ch * 0.54 / Math.max(view.scale, 0.01) / img.naturalHeight))
+  const w = img.naturalWidth * scale, h = img.naturalHeight * scale
+  const off = total > 1 ? (ordinal - (total - 1) / 2) * 30 : 0
+  const cx = (pos?.x ?? (cw / 2 - view.tx) / view.scale) + off
+  const cy = (pos?.y ?? (ch / 2 - view.ty) / view.scale) + off
+  let x = cx - w / 2, y = cy - h / 2
+  if (!pg.infinite) { x = clamp(x, 0, Math.max(0, pg.w - w)); y = clamp(y, 0, Math.max(0, pg.h - h)) }
+  const id = newItemId()
+  if (!Array.isArray(pg.items)) pg.items = []
+  pg.items.push({ type: 'photo', id, rel, x, y, w, h, layerId: layer.id })
+  return id
+}
+function finishPhotoInsert(ids, extra = '') {
+  if (!ids.length) return
+  setTool('lasso'); setSelected(ids); pushHistory()
+  const hint = ids.length > 1
+    ? `已放入 ${ids.length} 张图片并全部选中，可整组拖动或缩放。`
+    : '图片已放入：拖动调整位置，拖角等比缩放；按 P 开始书写，Delete 删除所选'
+  toast(hint + extra, 'success')
+}
+
+async function insertPhotos(files, pos = null) {
+  const pg = page.value
+  if (!pg || saving.value || !modal.value) return
+  if (photoBusy) { toast('正在插入图片，请稍候', 'info'); return }
+  const list = Array.from(files || [])
+  const accepted = [], rejected = []
+  for (const f of list) {
+    if (!isPhotoFile(f)) rejected.push(f?.name || '文件')
+    else if (f.size > 24 * 1024 * 1024) rejected.push((f.name || '图片') + '（超过 24MB）')
+    else accepted.push(f)
+  }
+  if (!accepted.length) { toast('请拖入 24 MB 以内的 PNG、JPG、WebP、BMP 或 GIF 图片', 'error'); return }
+  const seq = initSeq
+  photoBusy = true
+  const inserted = []
+  let failMsg = ''
+  try {
+    for (let i = 0; i < accepted.length; i++) {
+      try {
+        const dataUrl = await fileToDataUrl(accepted[i])
+        const result = await call('saveDataUrl', { dataUrl })
+        if (result?.error) throw new Error(result.error)
+        if (!result?.rel) throw new Error('图片未能保存到本机')
+        const img = await loadImage(assetUrl(result.rel))
+        if (!modal.value || page.value !== pg || seq !== initSeq) return
+        const layer = ensurePhotoLayer(pg)
+        const id = placePhoto(pg, layer, result.rel, img, pos, i, accepted.length)
+        photos.set(result.rel, img)
+        inserted.push(id)
+      } catch (e) {
+        if (!failMsg) failMsg = (accepted[i]?.name || '图片') + '：' + (e.message || '插入失败')
+      }
+    }
+  } finally { photoBusy = false }
+  if (inserted.length) {
+    const notes = []
+    if (rejected.length) notes.push(`另有 ${rejected.length} 个文件不是支持的图片或超过 24MB`)
+    finishPhotoInsert(inserted, notes.length ? '（' + notes.join('；') + '）' : '')
+  }
+  if (failMsg) toast('部分图片插入失败：' + failMsg, 'error')
+  else if (!inserted.length && rejected.length) toast('未插入图片：请使用 24 MB 以内的 PNG、JPG、WebP、BMP 或 GIF', 'error')
+}
+
+async function insertPhoto(file = null, pos = null) {
+  const pg = page.value
+  if (!pg || saving.value || !modal.value || photoBusy) return
+  if (file) { await insertPhotos([file], pos); return }
+  try {
+    const result = await call('pickImage', {}, 120000)
+    if (result?.error) throw new Error(result.error)
+    if (result?.canceled) return
+    if (!result?.rel) throw new Error('图片未能保存到本机')
+    const img = await loadImage(assetUrl(result.rel))
+    if (!modal.value || saving.value || page.value !== pg) return
+    const layer = ensurePhotoLayer(pg)
+    const id = placePhoto(pg, layer, result.rel, img, pos, 0, 1)
+    photos.set(result.rel, img)
+    finishPhotoInsert([id])
+  } catch (e) { toast('插图失败：' + e.message, 'error') }
+}
+
+function onPhotoDragEnter(e) {
+  if (!hasFileDrag(e)) return
+  photoDragDepth.n++
+  photoDragOver.value = true
+}
+function onPhotoDragOver(e) {
+  if (!hasFileDrag(e)) return
+  try { e.dataTransfer.dropEffect = 'copy' } catch (err) {}
+  photoDragOver.value = true
+}
+function onPhotoDragLeave(e) {
+  if (!photoDragOver.value) return
+  if (!e || !e.relatedTarget) { onPhotoDragEnd(); return }
+  photoDragDepth.n = Math.max(0, photoDragDepth.n - 1)
+  if (!photoDragDepth.n) photoDragOver.value = false
+}
+function onPhotoDragEnd() {
+  photoDragDepth.n = 0
+  photoDragOver.value = false
+}
+function onPhotoDrop(e) {
+  const pos = dropPoint(e)
+  const files = filesFromTransfer(e.dataTransfer)
+  onPhotoDragEnd()
+  if (!files.length) { toast('没有检测到图片文件，请从文件夹拖入 PNG / JPG / WebP 等图片', 'info'); return }
+  insertPhotos(files, pos)
+}
+function onPhotoPaste(e) {
+  if (!modal.value || saving.value || state.dialog?.open) return
+  if (e.target.closest?.('input,textarea,[contenteditable="true"]')) return
+  const files = filesFromTransfer(e.clipboardData).filter(f => isPhotoFile(f) || (f.type || '').startsWith('image/'))
+  if (!files.length) return
+  e.preventDefault(); e.stopPropagation()
+  insertPhotos(files)
+}
+
+// 导出时不能直接将跨域虚拟主机图片绘制到需要读取像素的 canvas 上。
+async function exportImage(rel) {
+  if (!rel) return null
+  if (!isHost || /^data:image\//i.test(rel)) return loadImage(assetUrl(rel))
+  const r = await call('readAssetBase64', { rel })
+  if (r?.dataUrl) return loadImage(r.dataUrl)
+  throw new Error(r?.error || '图片无法读取，请检查原图')
+}
+async function boardPng(pg, width, crop) {
+  const assets = new Map()
+  for (const rel of photoPaths(pg)) assets.set(rel, await exportImage(rel))
+  return pageToPng(pg, await exportImage(pg.bg), width, assets, crop)
+}
+async function askBoard() {
+  const pg = page.value
+  if (!pg || exporting.value) return
+  if (textEdit.value) commitText()
+  exporting.value = true
+  try {
+    const b = selBounds.value
+    const crop = b ? { x: b.x - 12, y: b.y - 12, w: b.w + 24, h: b.h + 24 } : null
+    const image = pg.bg || orderedItems(pg).length ? await boardPng(deep(pg), 1600, crop) : ''
+    if (!modal.value || page.value !== pg) return
+    window.dispatchEvent(new CustomEvent('studymoon-ask', { detail: {
+      // 文字模型在没有现成题干时由 QuickAsk 自动执行 OCR。
+      text: '',
+      image, source: b ? '画板选区' : '画板'
+    } }))
+  } catch (e) { toast('画板取图失败：' + e.message, 'error') }
+  finally { exporting.value = false }
+}
+
 // ---------- 底图 ----------
 async function setBackground() {
   const pg = page.value; if (!pg) return
   let res
   try { res = await call('pickImage', {}) } catch (e) { toast('选择图片失败', 'error'); return }
   if (!res || res.canceled || !res.rel) return
-  pg.bg = res.rel; pg.bgMode = 'fit'; delete pg.imgH
-  await ensureBg(pg)
+  if (!await ensureBg({ bg: res.rel })) { toast('底图加载失败，保留原图', 'error'); return }
+  if (page.value !== pg || !modal.value) return
+  pg.bg = res.rel; pg.bgMode = 'fit'; delete pg.imgH; delete pg.imgW; delete pg.imgX; delete pg.imgY
   pushHistory(); requestRender()
   toast('已设为当前页底图', 'success')
 }
 function clearBackground() {
   const pg = page.value; if (!pg || !pg.bg) return
-  pg.bg = null; delete pg.bgMode; delete pg.imgH
+  pg.bg = null; delete pg.bgMode; delete pg.imgH; delete pg.imgW; delete pg.imgX; delete pg.imgY
   pushHistory(); requestRender()
 }
 
@@ -1321,7 +1602,12 @@ function pngToJpeg(dataUrl) {
     img.onload = () => {
       const c = document.createElement('canvas'); c.width = img.width; c.height = img.height
       const ctx = c.getContext('2d'); ctx.fillStyle = '#121827'; ctx.fillRect(0, 0, c.width, c.height); ctx.drawImage(img, 0, 0)
-      resolve({ dataUrl: c.toDataURL('image/jpeg', 0.92), width: c.width, height: c.height })
+      // 直接转成 JPEG 字节，dataURL 字符串用完即弃，避免多页导出时所有页面的 base64 字符串同时驻留
+      const durl = c.toDataURL('image/jpeg', 0.92)
+      const bin = atob(durl.slice(durl.indexOf(',') + 1))
+      const bytes = new Uint8Array(bin.length)
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+      resolve({ bytes, width: c.width, height: c.height })
     }
     img.onerror = () => reject(new Error('页面渲染失败'))
     img.src = dataUrl
@@ -1333,8 +1619,7 @@ async function exportPng() {
   const pg = page.value; if (!pg) return
   exporting.value = true
   try {
-    if (pg.bg && !bgImageOf(pg)) await ensureBg(pg)
-    const dataUrl = pageToPng(pg, bgImageOf(pg), 2000)
+    const dataUrl = await boardPng(deep(pg), 2000)
     const res = await call('saveBase64', { defaultName: (title.value || '画板') + '.png', dataBase64: normalizePngBase64(dataUrl), mime: 'image/png' }, 60000)
     if (res && res.ok) toast('已导出 PNG：' + (res.path || ''), 'success')
     else if (!res || !res.canceled) toast('导出失败：' + ((res && res.error) || '未知错误'), 'error')
@@ -1347,9 +1632,8 @@ async function exportPdf() {
   exporting.value = true
   try {
     const imgs = []
-    for (const pg of pages.value) {
-      if (pg.bg && !bgImageOf(pg)) await ensureBg(pg)
-      const durl = pageToPng(pg, bgImageOf(pg), 1600)
+    for (const pg of deep(pages.value)) {
+      const durl = await boardPng(pg, 1600)
       imgs.push(await pngToJpeg(durl))
     }
     const base64 = jpegPagesToPdfBase64(imgs)
@@ -1574,15 +1858,23 @@ function onMiniDragEnd() {
 }
 
 // ---------- 保存 / 取消 ----------
-function save() {
+async function save() {
+  if (saving.value || act) return
   if (textEdit.value) commitText()
   const m = modal.value; if (!m) return
   const out = deep(pages.value)
-  dirty.value = false
-  if (m.onSave) { try { m.onSave(out) } catch (e) { console.error(e) } }
-  closeCanvas()
+  saving.value = true
+  try {
+    if (!m.onSave) throw new Error('没有保存位置，可先导出画板')
+    const result = await m.onSave(out, title.value.trim() || m.title)
+    if (result === false || result === null || modal.value !== m) return
+    dirty.value = false
+    closeCanvas()
+  } catch (e) { toast('保存失败，请重试：' + e.message, 'error') }
+  finally { saving.value = false }
 }
 async function cancel() {
+  if (saving.value) return
   if (dirty.value) {
     const ok = await confirmDialog({ title: '放弃未保存的修改？', message: '画板有尚未保存的修改，关闭后这些修改将丢失。', confirmText: '放弃并关闭', cancelText: '继续编辑', danger: true })
     if (!ok) return
@@ -1594,9 +1886,11 @@ function onMaskDown() { if (textEdit.value) commitText() }
 // ---------- 键盘 ----------
 function syncSpace() { spaceDown.value = false; panning.value = false }
 function handleKeydown(e) {
-  if (!modal.value || !mounted.value) return
+  if (!modal.value || !mounted.value || saving.value || e.isComposing || e.defaultPrevented || e.target?.closest?.('.moon-ask')) return
   if (state.dialog && state.dialog.open) return
   const t = e.target
+  if (mini.value && !t.closest?.('.cs-shell') && t !== document.body) return
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); save(); return }
   const typing = t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)
   if (e.code === 'Space' && !typing) {
     e.preventDefault()
@@ -1607,6 +1901,8 @@ function handleKeydown(e) {
   if (e.key === 'Escape') {
     e.preventDefault()
     if (textEdit.value) { cancelText(); return }
+    if (hwPanel.value) { hwPanel.value = null; return }
+    if (selected.value.size) { setSelected([]); return }
     if (showLayers.value) { showLayers.value = false; return }
     if (exportOpen.value) { exportOpen.value = false; return }
     if (mini.value) { exitMini(); return }
@@ -1616,7 +1912,6 @@ function handleKeydown(e) {
   if (e.ctrlKey || e.metaKey) {
     if (k === 'z') { e.preventDefault(); if (e.shiftKey) redo(); else undo(); return }
     if (k === 'y') { e.preventDefault(); redo(); return }
-    if (k === 's') { e.preventDefault(); save(); return }
     if (k === 'a' && tool.value === 'lasso') { e.preventDefault(); selectAllLasso(); return }
     return
   }
@@ -1645,7 +1940,8 @@ function handleKeyup(e) {
 function handleWindowBlur() {
   spaceDown.value = false; panning.value = false
   touchPts.clear(); pinch = null
-  if (act) { act = null; draft.value = null; requestRender() }
+  onPhotoDragEnd()
+  if (act) cancelActiveForGesture()
   clearHover()
   if (textEdit.value) commitText()
 }
@@ -1654,6 +1950,8 @@ function handleWindowBlur() {
 async function init(m) {
   const seq = ++initSeq
   if (!m) return
+  photos.clear()
+  bgCache.clear()
   title.value = m.title || '手写画板'
   mode.value = m.mode || 'handwriting'
   mini.value = !!m.mini
@@ -1665,6 +1963,7 @@ async function init(m) {
   touchPts.clear(); pinch = null; hover.visible = false
   exportOpen.value = false; showLayers.value = false; exporting.value = false; hwPanel.value = null
   selected.value = new Set(); draft.value = null; lasers.value = []; textEdit.value = null; act = null; panning.value = false; spaceDown.value = false
+  photoBusy = false; onPhotoDragEnd()
   view.scale = 1; view.tx = 0; view.ty = 0
 
   let pgs = deep(m.pages || [])
@@ -1675,11 +1974,14 @@ async function init(m) {
       if (seq !== initSeq || !state.modals.canvas) return
       const iw = img && img.naturalWidth ? img.naturalWidth : 900
       const ih = img && img.naturalHeight ? img.naturalHeight : 380
-      const W = Math.max(900, Math.min(1200, Math.round(iw)))
-      const imgH = Math.round(ih * W / iw)
-      const extra = Math.max(300, Math.round(imgH * 0.62))
+      const W = 900, maxImgH = 620
+      let imgW = W, imgH = ih * W / iw
+      if (imgH > maxImgH) { imgH = maxImgH; imgW = Math.max(320, imgH * iw / ih) }
+      imgH = Math.round(imgH); imgW = Math.round(imgW)
+      const imgX = Math.round((W - imgW) / 2)
+      const extra = imgH <= 360 ? 360 : 420
       const pg = makePage({ w: W, h: imgH + extra, bg: m.background, bgType: 'dots' })
-      pg.bgMode = 'top'; pg.imgH = imgH
+      pg.bgMode = 'top'; pg.imgH = imgH; pg.imgW = imgW; pg.imgX = imgX; pg.imgY = 0
       const ls = ensureLayers(pg); pg.activeId = ls[ls.length - 1].id
       pgs = [pg]
     } else {
@@ -1699,10 +2001,24 @@ async function init(m) {
   history.value = [snapshot()]
   hIndex.value = 0
   await nextTick()
+  if (seq !== initSeq || !modal.value) return
+  if (workspaceRef.value && window.ResizeObserver) {
+    ro?.disconnect()
+    ro = new ResizeObserver(resizeCanvas)
+    ro.observe(workspaceRef.value)
+  }
   resizeCanvas()
   fitView()
   requestRender()
   pgs.forEach(pg => { if (pg.bg) ensureBg(pg) })
+  const paths = new Set(pgs.flatMap(pg => (pg.items || []).filter(it => it.type === 'photo').map(it => it.rel)))
+  for (const rel of paths) {
+    try {
+      const img = await loadImage(assetUrl(rel))
+      if (seq !== initSeq) return
+      photos.set(rel, img); requestRender()
+    } catch (e) { if (seq === initSeq) toast('有一张画板图片未能加载，原引用已保留', 'error') }
+  }
 }
 
 let ro = null
@@ -1711,9 +2027,11 @@ watch(modal, async (m) => {
   if (m) await init(m)
   else {
     initSeq++
+    ro?.disconnect(); ro = null
+    photos.clear(); bgCache.clear()
     if (raf) { cancelAnimationFrame(raf); raf = 0 }
     act = null; draft.value = null; textEdit.value = null; lasers.value = []; panning.value = false; spaceDown.value = false; hwPanel.value = null
-    mini.value = false; onMiniDragEnd()
+    mini.value = false; onMiniDragEnd(); onPhotoDragEnd()
     touchPts.clear(); pinch = null; clearHover()
   }
 }, { flush: 'post' })
@@ -1723,7 +2041,8 @@ onMounted(() => {
   window.addEventListener('keydown', handleKeydown)
   window.addEventListener('keyup', handleKeyup)
   window.addEventListener('blur', handleWindowBlur)
-  if (workspaceRef.value && window.ResizeObserver) { ro = new ResizeObserver(() => { resizeCanvas() }); ro.observe(workspaceRef.value) }
+  window.addEventListener('paste', onPhotoPaste, true)
+  window.addEventListener('dragend', onPhotoDragEnd)
   window.addEventListener('resize', onMiniWindowResize)
   if (modal.value) init(modal.value)
 })
@@ -1733,6 +2052,8 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', handleKeydown)
   window.removeEventListener('keyup', handleKeyup)
   window.removeEventListener('blur', handleWindowBlur)
+  window.removeEventListener('paste', onPhotoPaste, true)
+  window.removeEventListener('dragend', onPhotoDragEnd)
   if (ro) { ro.disconnect(); ro = null }
   if (raf) { cancelAnimationFrame(raf); raf = 0 }
   onMiniDragEnd()
@@ -1742,11 +2063,11 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .cs-overlay { position: fixed; inset: 0; z-index: 420; display: flex; align-items: center; justify-content: center; background: rgba(6, 8, 16, .78); backdrop-filter: blur(10px); padding: 14px; }
-.cs-shell { width: 100%; height: 100%; max-width: 1680px; display: flex; flex-direction: column; border-radius: 18px; overflow: hidden; background: var(--bg); border: 1px solid var(--line-strong); box-shadow: 0 30px 90px rgba(0, 0, 0, .6); }
+.cs-shell { position: relative; width: 100%; height: 100%; max-width: 1680px; display: flex; flex-direction: column; border-radius: 18px; overflow: hidden; background: var(--bg); border: 1px solid var(--line-strong); box-shadow: 0 30px 90px rgba(0, 0, 0, .6); }
 
 /* top */
 .cs-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 12px; background: var(--side); border-bottom: 1px solid var(--line); flex-shrink: 0; flex-wrap: wrap; }
-.cs-title-area { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; }
+.cs-title-area { display: flex; align-items: center; gap: 8px; min-width: min(260px,100%); flex: 1; }
 .cs-logo { width: 28px; height: 28px; border-radius: 9px; display: inline-flex; align-items: center; justify-content: center; background: var(--accent-soft); color: var(--accent); flex-shrink: 0; }
 .cs-logo.anno { background: var(--amber-soft); color: var(--amber); }
 .cs-title-input { min-width: 80px; max-width: 230px; width: 100%; height: 30px; padding: 0 8px; border-radius: 8px; border: 1px solid transparent; background: transparent; font-size: 14px; font-weight: 750; color: var(--text); outline: none; }
@@ -1764,7 +2085,8 @@ onBeforeUnmount(() => {
 .cs-sep { width: 1px; height: 18px; background: var(--line); margin: 0 3px; flex-shrink: 0; }
 .cs-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--muted); cursor: pointer; padding: 4px 6px; border-radius: 7px; white-space: nowrap; user-select: none; }
 .cs-toggle:hover { color: var(--text); }
-.cs-toggle input { display: none; }
+.cs-toggle input { position: absolute; width: 1px; height: 1px; opacity: 0; clip-path: inset(50%); pointer-events: none; }
+.cs-toggle input:focus-visible + .tog-track { outline: 2px solid var(--accent); outline-offset: 2px; }
 .tog-track { width: 28px; height: 16px; border-radius: 99px; background: var(--field); border: 1px solid var(--line-strong); position: relative; transition: background var(--t-fast); flex-shrink: 0; }
 .tog-track i { position: absolute; left: 2px; top: 2px; width: 10px; height: 10px; border-radius: 50%; background: var(--muted); transition: transform var(--t-fast); }
 .cs-toggle input:checked + .tog-track { background: var(--accent); border-color: var(--accent); }
@@ -1952,7 +2274,7 @@ onBeforeUnmount(() => {
 .cs-overlay.mini .cs-shell { pointer-events: auto; max-width: none; border-radius: 16px; box-shadow: 0 24px 70px rgba(0, 0, 0, .55), 0 0 0 1px var(--line-strong), 0 0 0 4px color-mix(in srgb, var(--accent) 10%, transparent); }
 .cs-shell.mini .cs-top { padding: 6px 8px; gap: 6px; flex-wrap: nowrap; cursor: grab; background: var(--side); user-select: none; }
 .cs-shell.mini .cs-top:active { cursor: grabbing; }
-.cs-shell.mini .cs-title-area { flex: 1; gap: 6px; overflow: hidden; }
+.cs-shell.mini .cs-title-area { flex: 1; gap: 6px; overflow: hidden; min-width: 0; }
 .cs-shell.mini .cs-logo { width: 25px; height: 25px; border-radius: 8px; }
 .cs-mini-title { font-size: 12.5px; font-weight: 750; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 120px; }
 .cs-mini-tag { font-size: 9.5px; color: var(--accent); background: var(--accent-soft); padding: 2px 6px; border-radius: 99px; white-space: nowrap; }
@@ -1977,4 +2299,18 @@ onBeforeUnmount(() => {
 .cs-mini-color.custom input { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; cursor: pointer; }
 .cs-mini-resize { position: absolute; right: 0; bottom: 0; width: 20px; height: 20px; cursor: nwse-resize; z-index: 10; opacity: .55; background: linear-gradient(135deg, transparent 46%, var(--accent) 46%, var(--accent) 54%, transparent 54%, transparent 66%, var(--accent) 66%, var(--accent) 74%, transparent 74%); border-bottom-right-radius: 16px; }
 .cs-mini-resize:hover { opacity: 1; }
+
+/* V11.4.1：批注画板拖入参考图提示与视图聚焦 */
+.zoom-txt { padding: 0 7px !important; white-space: nowrap; font-size: 10.5px !important; }
+.cs-drop-mask { position: absolute; inset: 0; z-index: 45; display: flex; align-items: center; justify-content: center; padding: 18px; background: rgba(10, 12, 24, .68); backdrop-filter: blur(5px); pointer-events: none; }
+.cs-drop-card { max-width: 430px; display: flex; flex-direction: column; align-items: center; gap: 7px; padding: 20px 24px; border-radius: 18px; background: color-mix(in srgb, var(--card) 92%, var(--accent) 8%); border: 1.5px dashed color-mix(in srgb, var(--accent) 65%, var(--line-strong)); box-shadow: 0 18px 50px rgba(0, 0, 0, .45); text-align: center; }
+.cs-drop-ico { width: 48px; height: 48px; border-radius: 15px; display: inline-flex; align-items: center; justify-content: center; color: var(--accent); background: var(--accent-soft); }
+.cs-drop-card b { font-size: 14px; color: var(--text); }
+.cs-drop-card small { font-size: 11.5px; line-height: 1.65; color: var(--muted); }
+.cs-shell.mini .cs-drop-mask { padding: 10px; }
+.cs-shell.mini .cs-drop-card { padding: 13px 14px; gap: 4px; border-radius: 14px; }
+.cs-shell.mini .cs-drop-ico { width: 36px; height: 36px; border-radius: 11px; }
+.cs-shell.mini .cs-drop-card b { font-size: 12px; }
+.cs-shell.mini .cs-drop-card small { font-size: 10.5px; line-height: 1.5; }
+.cs-shell.mini .zoom-txt { display: none; }
 </style>

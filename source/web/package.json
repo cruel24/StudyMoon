@@ -1,7 +1,7 @@
 {
   "name": "studymoon-workbench",
   "private": true,
-  "version": "11.3.2",
+  "version": "12.1.0",
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1",

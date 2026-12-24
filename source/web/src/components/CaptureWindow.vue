@@ -3,8 +3,9 @@
     <header class="cw-head">
       <div class="cw-title">
         <span class="cw-logo"><ScanLine :size="17" /></span>
-        <div><b>截图收集</b><small>框选题目 · 自动识别文字 · 可连续截多张</small></div>
+        <div><b>截图收集</b><small>自动识别 · 关闭保留草稿</small></div>
       </div>
+      <button class="btn sm" :disabled="busy" @click="askShot">问 AI / 解题</button>
       <span class="kbd cw-kbd">{{ settings.shortcuts.capture || 'Alt+Q' }}</span>
     </header>
 
@@ -41,8 +42,10 @@
                   图像质量 Q={{ Number(sh.quality).toFixed(2) }} · {{ sh.passes || 1 }} 次识别 · {{ variantLabel(sh.bestVariant) }}
                 </span>
                 <span v-if="sh.needsReview" class="shot-badge warn">需人工核对</span>
-                <span v-if="sh.selectedSource === 'external'" class="shot-badge ok">外部 OCR 主识别{{ sh.externalEngine ? ' · ' + shortEngine(sh.externalEngine) : '' }}</span>
-                <span v-else-if="sh.externalOcrUsed" class="shot-badge ok">系统 OCR + 外部对照</span>
+                <span v-if="sh.selectedSource === 'paddle'" class="shot-badge ok">本地 PP-OCRv6 主识别{{ sh.selectedEngine ? ' · ' + shortEngine(sh.selectedEngine) : '' }}</span>
+                <span v-if="sh.selectedSource === 'paddle' && sh.externalOcrUsed" class="shot-badge">外部 OCR 已对照</span>
+                <span v-else-if="sh.selectedSource === 'external'" class="shot-badge ok">外部 OCR 主识别{{ sh.externalEngine ? ' · ' + shortEngine(sh.externalEngine) : '' }}</span>
+                <span v-else-if="sh.externalOcrUsed" class="shot-badge ok">外部 OCR 兜底（系统 OCR 对照）</span>
                 <span v-if="externalFormulas(sh).length" class="shot-badge ok">外部公式候选 {{ externalFormulas(sh).length }} 条</span>
                 <span v-if="sh.externalLayoutUsed" class="shot-badge ok">外部版面</span>
                 <span v-if="sh.externalForced" class="shot-badge">已手动外部复核</span>
@@ -115,7 +118,7 @@
 
       <div class="cw-text">
         <div class="cw-text-head"><label>识别文字（可编辑）</label><span>{{ text.length }} 字</span></div>
-        <textarea v-model="text" class="field cw-textarea" rows="5" placeholder="OCR 识别结果会出现在这里，可直接输入 $...$、\ce{...}、x^2、H_2O 等公式与上下标…" @input="textTouched = true"></textarea>
+        <textarea v-model="text" class="field cw-textarea" rows="5" placeholder="OCR 识别结果会出现在这里，可直接输入 $...$、\ce{...}、x^2、H_2O 等公式与上下标…" @input="textTouched = true; cancelAutoTimer()"></textarea>
         <div v-if="text.trim() && containsMathSyntax(text)" class="cw-math-preview">
           <div class="cw-math-head">公式 / 上下标识别预览 <span>实时渲染，不改写上方原文</span></div>
           <div class="cw-math-body"><MathText :text="text" /></div>
@@ -125,11 +128,13 @@
 
     <footer class="cw-foot">
       <button class="btn ghost sm" @click="cancel">取消</button>
-      <span class="cw-foot-tip">也可以先放着，稍后在「收集箱」批量合并</span>
+      <button class="btn sm" :disabled="busy || (!text.trim() && !shots.length)" @click="commit('inbox')">存收集箱</button>
+      <span class="cw-foot-tip">关闭保留草稿</span>
       <button class="btn sm" :disabled="busy || (!text.trim() && !shots.length)" @click="commit('mistake')"><NotebookPen :size="13" />加入错题本</button>
       <button class="btn primary sm" :disabled="busy || (!text.trim() && !shots.length)" @click="commit('note')"><FilePlus :size="13" />{{ busy ? '正在收进后台…' : '转为笔记' }}</button>
     </footer>
     <AppDialog />
+    <QuickAsk />
   </div>
 </template>
 
@@ -140,6 +145,7 @@ import { call, isHost, onHostEvent, assetUrl, host } from '../lib/bridge.js'
 import { SUBJECTS, guessSubject, titleFromText, pickSubjectForText } from '../lib/doc.js'
 import { containsMathSyntax } from '../lib/mathtext.js'
 import MathText from './MathText.vue'
+import QuickAsk from './QuickAsk.vue'
 import AppDialog from './AppDialog.vue'
 import { confirmDialog } from '../store.js'
 
@@ -171,8 +177,13 @@ const autoAi = ref((() => { try { return localStorage.getItem(AI_AUTO_KEY) !== '
 const autoTimer = ref(null)
 let offEvent = null
 let doneTimer = null
+let retryTimer = null
 let autoAt = 0
 watch(autoAi, (v) => { try { localStorage.setItem(AI_AUTO_KEY, v ? '1' : '0') } catch (e) {} if (!v) cancelAutoTimer() })
+function askShot() {
+  cancelAutoTimer()
+  window.dispatchEvent(new CustomEvent('studymoon-ask', { detail: { source: '截图', text: text.value, rel: shots.value.at(-1)?.rel || '' } }))
+}
 function cancelAutoTimer() {
   if (autoTimer.value) { clearTimeout(autoTimer.value); autoTimer.value = null }
   autoAt = 0
@@ -180,7 +191,7 @@ function cancelAutoTimer() {
 function scheduleAutoCommit() {
   cancelAutoTimer()
   autoPaused.value = ''
-  if (!autoAi.value || busy.value) return
+  if (!autoAi.value || busy.value || document.querySelector('.moon-ask') || document.hidden) return
   const latest = shots.value && shots.value.length ? shots.value[shots.value.length - 1] : null
   if (hasReviewItems(latest)) {
     autoPaused.value = '识别结果含有待核对项（需人工核对 / 公式候选 / 引擎对照），已暂停自动提交；核对或采用候选后点「确认并收进后台」。'
@@ -189,9 +200,9 @@ function scheduleAutoCommit() {
   autoAt = Date.now() + 1500
   autoTimer.value = setTimeout(async () => {
     autoTimer.value = null; autoAt = 0
-    if (!autoAi.value || busy.value) return
+    if (!autoAi.value || busy.value || document.querySelector('.moon-ask') || document.hidden) return
     if (!text.value.trim()) return
-    done.value = '识别完成，已自动收进后台，等待定时 AI 归档…'
+    done.value = ''
     await commit('note', { auto: true })
   }, 1500)
 }
@@ -210,7 +221,7 @@ function shotTone(sh) {
   return 'bad'
 }
 function variantLabel(v) {
-  return v === 'baseline' ? '原图' : v === 'light' ? '轻度增强' : v === 'strong' ? '强增强' : (v || '原图')
+  return v === 'baseline' ? '原图' : v === 'light' ? '轻度增强' : v === 'strong' ? '强增强' : v === 'invert' ? '反色增强' : v === 'paddleocr' ? '本地 PP-OCRv6' : (v || '原图')
 }
 function externalFormulas(sh) {
   return Array.isArray(sh && sh.externalFormulas) ? sh.externalFormulas.filter(f => f && (f.latex || f.plain)) : []
@@ -285,7 +296,7 @@ async function rerunExternal(sh) {
   cancelAutoTimer(); autoPaused.value = ''; error.value = ''
   rerunBusy.value = { ...rerunBusy.value, [sh.rel]: true }
   try {
-    const res = await call('ocrAsset', { rel: sh.rel, forceExternal: true, forceFormula: true, forceEnhance: true }, 60000)
+    const res = await call('ocrAsset', { rel: sh.rel, forceEnhance: true }, 60000)
     if (!res || !res.ok) {
       const msg = res ? (res.externalOcrError || res.info || '未返回有效结果') : '宿主未返回结果'
       error.value = '外部增强识别失败：' + msg + (res && res.text ? '；已保留原识别结果' : '（请检查设置 → 识别设置中心的外部引擎地址，或先点「一键自动配置」）')
@@ -366,9 +377,11 @@ function applyShots(list, opts = {}) {
   shots.value = next
   if (added) text.value = (text.value ? text.value.replace(/\s+$/, '') + '\n' : '') + added
   // 新截图首轮没有文字时不急着自动提交：1.2 秒后自动强制增强重识别一次，成功后再按自动提交规则接收
-  if ((added) && autoAi.value) scheduleAutoCommit()
+  if (added && opts.fromNew && autoAi.value) scheduleAutoCommit()
   if (needRetry.length) {
-    setTimeout(async () => {
+    if (retryTimer) clearTimeout(retryTimer)
+    retryTimer = setTimeout(async () => {
+      retryTimer = null
       for (const s of needRetry) {
         const cur = shots.value.find(x => x.rel === s.rel)
         if (!cur || String(cur.text || '').trim()) continue
@@ -383,11 +396,32 @@ watch([text, shots], () => {
   if (!subjectTouched.value) subject.value = pickSubjectForText(text.value, subjectOptions.value) || '其他'
 }, { deep: true })
 
+const draftKey = 'studymoon.capture.text.114'
+function draftId(list) { return list.map(x=>x.rel).join('|') }
+let hydrated=false
+watch([text,title,subject,shots],()=>{
+  if (!hydrated) return
+  try {
+    if (!shots.value.length && !text.value) localStorage.removeItem(draftKey)
+    else localStorage.setItem(draftKey, JSON.stringify({id:draftId(shots.value),text:text.value,title:title.value,subject:subject.value,manual:subjectTouched.value}))
+  } catch {}
+},{deep:true})
 async function refresh() {
   try {
     const res = await call('getCaptureState')
     if (res && res.settings) settings.value = { ...settings.value, ...res.settings }
-    if (res && Array.isArray(res.shots)) applyShots(res.shots)
+    if (res && Array.isArray(res.shots)) {
+      applyShots(res.shots)
+      if(!hydrated) {
+        hydrated=true
+        const last=JSON.parse(localStorage.getItem(draftKey)||'null')
+        if(last && last.id===draftId(res.shots)){
+          cancelAutoTimer()
+          textTouched.value=true; titleTouched.value=true; subjectTouched.value=!!last.manual
+          text.value=last.text; title.value=last.title; subject.value=last.subject
+        }
+      }
+    }
   } catch (e) { /* 忽略 */ }
 }
 async function resnip() {
@@ -447,7 +481,9 @@ async function commit(action, opts = {}) {
       return
     }
     if (isHost) {
-      try { await call('captureClose') } catch (e) {}
+      shots.value = []; text.value = ''; title.value = ''; subject.value = '其他'
+      textTouched.value = false; titleTouched.value = false; subjectTouched.value = false
+      appliedState.value = {}; fbState.value = {}; autoPaused.value = ''
       host.closeCapture()
     } else {
       done.value = action === 'mistake' ? '已发送到错题本（预览模式已保存到本地）' : '已转为笔记（预览模式已保存到本地）'
@@ -460,20 +496,24 @@ async function commit(action, opts = {}) {
   finally { busy.value = false }
 }
 async function cancel() {
+  cancelAutoTimer()
   if (shots.value.length || text.value.trim()) {
     const ok = await confirmDialog({ title: '放弃本次收集？', message: '当前还有尚未整理的截图或识别文字，关闭后将丢失。', confirmText: '放弃并关闭', cancelText: '继续整理', danger: true })
     if (!ok) return
   }
   cancelAutoTimer()
+  if (retryTimer) { clearTimeout(retryTimer); retryTimer = null }
   try { await call('captureCancel') } catch (e) { /* 忽略 */ }
+  shots.value = []; text.value = ''; title.value = ''; subject.value = '其他'
+  textTouched.value = false; titleTouched.value = false; subjectTouched.value = false
   if (isHost) host.closeCapture()
-  else { shots.value = []; text.value = ''; title.value = ''; subject.value = '其他' }
 }
 function onFocus() { refresh() }
 
 onMounted(() => {
   refresh()
   offEvent = onHostEvent((evt) => {
+    if (evt?.event === 'capturePaused') { cancelAutoTimer(); return }
     if (evt && evt.event === 'captureUpdate' && evt.payload) {
       if (Array.isArray(evt.payload.shots)) applyShots(evt.payload.shots, { fromNew: true })
       if (evt.payload.settings) settings.value = { ...settings.value, ...evt.payload.settings }
@@ -486,6 +526,7 @@ onBeforeUnmount(() => {
   if (offEvent) offEvent()
   window.removeEventListener('focus', onFocus)
   if (doneTimer) clearTimeout(doneTimer)
+  if (retryTimer) { clearTimeout(retryTimer); retryTimer = null }
 })
 </script>
 

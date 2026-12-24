@@ -97,7 +97,8 @@ CREATE INDEX IF NOT EXISTS idx_vectors_v2_model ON note_vectors_v2(model);
         }
     }
 
-    void Checkpoint()
+    /// <summary>FULL WAL checkpoint；返回是否未遇到 busy 阻塞。失败/busy 由调用方决定降级策略，不再静默吞掉。</summary>
+    bool Checkpoint()
     {
         try
         {
@@ -105,10 +106,39 @@ CREATE INDEX IF NOT EXISTS idx_vectors_v2_model ON note_vectors_v2(model);
             using (SQLiteCommand cmd = c.CreateCommand())
             {
                 cmd.CommandText = "PRAGMA wal_checkpoint(FULL);";
-                cmd.ExecuteNonQuery();
+                object busy = cmd.ExecuteScalar();
+                long busyFlag = busy == null || busy == DBNull.Value ? 0 : Convert.ToInt64(busy, CultureInfo.InvariantCulture);
+                if (busyFlag == 1)
+                {
+                    System.Threading.Thread.Sleep(200);
+                    busy = cmd.ExecuteScalar();
+                    busyFlag = busy == null || busy == DBNull.Value ? 0 : Convert.ToInt64(busy, CultureInfo.InvariantCulture);
+                }
+                return busyFlag == 0;
             }
         }
-        catch { }
+        catch { return false; }
+    }
+
+    /// <summary>
+    /// 用 SQLite 自身的 VACUUM INTO 生成一致性快照（在线备份，不拷贝半写的主库/WAL 文件）。
+    /// 目标文件必须不存在；失败返回 false，由调用方降级为主库文件拷贝并标注警告。
+    /// </summary>
+    bool TrySnapshotDb(string dstFile)
+    {
+        try
+        {
+            if (File.Exists(dstFile)) File.Delete(dstFile);
+            using (SQLiteConnection c = Open())
+            using (SQLiteCommand cmd = c.CreateCommand())
+            {
+                cmd.CommandText = "VACUUM INTO @dst;";
+                cmd.Parameters.AddWithValue("@dst", dstFile);
+                cmd.ExecuteNonQuery();
+            }
+            return File.Exists(dstFile) && new FileInfo(dstFile).Length > 0;
+        }
+        catch { return false; }
     }
 
     void DeleteDbSidecars()
@@ -218,68 +248,82 @@ ON CONFLICT(id) DO UPDATE SET data=excluded.data,title=excluded.title,subject=ex
         string now = Now();
         if (S(n, "createdAt", "").Length == 0) n["createdAt"] = now;
         n["updatedAt"] = now;
-        UpsertNote(n);
-        // ---- history: coalesce autosaves within 90s, keep 40 versions
+        n["folderId"] = n.ContainsKey("folderId") && n["folderId"] != null ? n["folderId"] : null;
+        n["favorite"] = IsTruthy(n.ContainsKey("favorite") ? n["favorite"] : null);
+        n["deletedAt"] = n.ContainsKey("deletedAt") ? n["deletedAt"] : null;
+        List<object> tags = n.ContainsKey("tags") ? AsStringList(n["tags"]) : new List<object>();
+        n["tags"] = tags;
+        // 笔记写入与历史版本写入放在同一事务：崩溃/回滚时两者一致，不会出现“笔记已改、历史未追加”
         string docJson = Json(n.ContainsKey("doc") ? n["doc"] : null);
         using (SQLiteConnection c = Open())
+        using (SQLiteTransaction tx = c.BeginTransaction())
         {
-            long lastId = -1; string lastDoc = null; string lastAt = null;
-            using (SQLiteCommand q = c.CreateCommand())
+            try
             {
-                q.CommandText = "SELECT id,data,saved_at FROM history WHERE note_id=@id ORDER BY id DESC LIMIT 1";
-                q.Parameters.AddWithValue("@id", id);
-                using (SQLiteDataReader r = q.ExecuteReader())
+                using (SQLiteCommand cmd = c.CreateCommand())
                 {
-                    if (r.Read())
+                    cmd.Transaction = tx;
+                    cmd.CommandText = @"INSERT INTO notes(id,data,title,subject,folder_id,favorite,deleted,updated_at,created_at)
+VALUES(@id,@data,@title,@subject,@folder,@fav,@del,@upd,@crt)
+ON CONFLICT(id) DO UPDATE SET data=excluded.data,title=excluded.title,subject=excluded.subject,folder_id=excluded.folder_id,favorite=excluded.favorite,deleted=excluded.deleted,updated_at=excluded.updated_at,created_at=excluded.created_at";
+                    cmd.Parameters.AddWithValue("@id", id);
+                    cmd.Parameters.AddWithValue("@data", Json(n));
+                    cmd.Parameters.AddWithValue("@title", S(n, "title", "未命名笔记"));
+                    cmd.Parameters.AddWithValue("@subject", S(n, "subject", "其他"));
+                    cmd.Parameters.AddWithValue("@folder", n["folderId"] ?? (object)DBNull.Value);
+                    cmd.Parameters.AddWithValue("@fav", IsTruthy(n["favorite"]) ? 1 : 0);
+                    cmd.Parameters.AddWithValue("@del", S(n, "deletedAt", "").Length > 0 ? 1 : 0);
+                    cmd.Parameters.AddWithValue("@upd", S(n, "updatedAt", now));
+                    cmd.Parameters.AddWithValue("@crt", S(n, "createdAt", now));
+                    cmd.ExecuteNonQuery();
+                }
+                long lastId = -1; string lastDoc = null;
+                using (SQLiteCommand q = c.CreateCommand())
+                {
+                    q.Transaction = tx;
+                    q.CommandText = "SELECT id,data FROM history WHERE note_id=@id ORDER BY id DESC LIMIT 1";
+                    q.Parameters.AddWithValue("@id", id);
+                    using (SQLiteDataReader r = q.ExecuteReader())
                     {
-                        lastId = r.GetInt64(0);
-                        Dictionary<string, object> hd = MiniJson.Obj(MiniJson.TryParse(r.IsDBNull(1) ? "" : r.GetString(1)));
-                        lastDoc = Json(hd != null && hd.ContainsKey("doc") ? hd["doc"] : null);
-                        lastAt = r.IsDBNull(2) ? "" : r.GetString(2);
+                        if (r.Read())
+                        {
+                            lastId = r.GetInt64(0);
+                            Dictionary<string, object> hd = MiniJson.Obj(MiniJson.TryParse(r.IsDBNull(1) ? "" : r.GetString(1)));
+                            lastDoc = Json(hd != null && hd.ContainsKey("doc") ? hd["doc"] : null);
+                        }
                     }
                 }
-            }
-            if (lastId >= 0 && lastDoc == docJson) { /* identical content: skip */ }
-            else if (lastId >= 0 && WithinSeconds(lastAt, now, 90))
-            {
-                using (SQLiteCommand u = c.CreateCommand())
+                // 仅当内容完全相同时跳过版本；内容不同一律新增快照（不再用 90s 窗口 UPDATE 覆盖上一条，中间版本可回滚），仍受 40 条上限裁剪
+                bool sameDoc = lastId >= 0 && lastDoc == docJson;
+                if (!sameDoc)
                 {
-                    u.CommandText = "UPDATE history SET data=@data,title=@title,saved_at=@at WHERE id=@id";
-                    u.Parameters.AddWithValue("@data", Json(n));
-                    u.Parameters.AddWithValue("@title", S(n, "title", "未命名笔记"));
-                    u.Parameters.AddWithValue("@at", now);
-                    u.Parameters.AddWithValue("@id", lastId);
-                    u.ExecuteNonQuery();
+                    using (SQLiteCommand ins = c.CreateCommand())
+                    {
+                        ins.Transaction = tx;
+                        ins.CommandText = "INSERT INTO history(note_id,data,title,saved_at) VALUES(@nid,@data,@title,@at)";
+                        ins.Parameters.AddWithValue("@nid", id);
+                        ins.Parameters.AddWithValue("@data", Json(n));
+                        ins.Parameters.AddWithValue("@title", S(n, "title", "未命名笔记"));
+                        ins.Parameters.AddWithValue("@at", now);
+                        ins.ExecuteNonQuery();
+                    }
                 }
-            }
-            else
-            {
-                using (SQLiteCommand ins = c.CreateCommand())
+                using (SQLiteCommand t = c.CreateCommand())
                 {
-                    ins.CommandText = "INSERT INTO history(note_id,data,title,saved_at) VALUES(@nid,@data,@title,@at)";
-                    ins.Parameters.AddWithValue("@nid", id);
-                    ins.Parameters.AddWithValue("@data", Json(n));
-                    ins.Parameters.AddWithValue("@title", S(n, "title", "未命名笔记"));
-                    ins.Parameters.AddWithValue("@at", now);
-                    ins.ExecuteNonQuery();
+                    t.Transaction = tx;
+                    t.CommandText = "DELETE FROM history WHERE note_id=@id AND id NOT IN (SELECT id FROM history WHERE note_id=@id ORDER BY id DESC LIMIT 40)";
+                    t.Parameters.AddWithValue("@id", id);
+                    t.ExecuteNonQuery();
                 }
+                tx.Commit();
             }
-            using (SQLiteCommand t = c.CreateCommand())
+            catch
             {
-                t.CommandText = "DELETE FROM history WHERE note_id=@id AND id NOT IN (SELECT id FROM history WHERE note_id=@id ORDER BY id DESC LIMIT 40)";
-                t.Parameters.AddWithValue("@id", id);
-                t.ExecuteNonQuery();
+                try { tx.Rollback(); } catch { }
+                throw;
             }
         }
         return n;
-    }
-
-    static bool WithinSeconds(string a, string b, int seconds)
-    {
-        DateTime da, db;
-        if (!DateTime.TryParse(a, CultureInfo.InvariantCulture, DateTimeStyles.None, out da)) return false;
-        if (!DateTime.TryParse(b, CultureInfo.InvariantCulture, DateTimeStyles.None, out db)) return false;
-        return Math.Abs((db - da).TotalSeconds) <= seconds;
     }
 
     static bool IsTruthy(object v)
@@ -988,6 +1032,32 @@ ON CONFLICT(id) DO UPDATE SET data=excluded.data,due_at=excluded.due_at,subject=
         catch { }
     }
 
+    static void CopyDocuments(string src, string dst)
+    {
+        if ((File.GetAttributes(src) & FileAttributes.ReparsePoint) != 0) return;
+        if (Directory.Exists(dst) && (File.GetAttributes(dst) & FileAttributes.ReparsePoint) != 0)
+            throw new IOException("资料目录为链接，无法安全备份或恢复");
+        Directory.CreateDirectory(dst);
+        foreach (string sub in Directory.GetDirectories(src))
+            CopyDocuments(sub, Path.Combine(dst, Path.GetFileName(sub)));
+        foreach (string file in Directory.GetFiles(src))
+        {
+            string target = Path.Combine(dst, Path.GetFileName(file));
+            if ((File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0) continue;
+            if (File.Exists(target) && (File.GetAttributes(target) & FileAttributes.ReparsePoint) != 0)
+                throw new IOException("资料文件为链接，无法安全覆盖");
+            File.Copy(file, target, true);
+        }
+    }
+
+    /// <summary>恢复前把现有目录挪到带时间戳的 .bak 旁目录；返回备份路径，失败返回 null。</summary>
+    static string MoveAside(string dir, string stamp)
+    {
+        if (!Directory.Exists(dir)) return null;
+        string bak = dir + ".bak_" + stamp;
+        try { Directory.Move(dir, bak); return bak; } catch { return null; }
+    }
+
     static int CopyDirectory(string src, string dst)
     {
         int n = 0;
@@ -1284,15 +1354,30 @@ ON CONFLICT(id) DO UPDATE SET data=excluded.data,due_at=excluded.due_at,subject=
         Directory.CreateDirectory(staging);
         try
         {
-            Checkpoint();
-            if (File.Exists(DbPath)) File.Copy(DbPath, Path.Combine(staging, "studymoon.db"), true);
+            List<string> backupWarnings = new List<string>();
+            string stagedDb = Path.Combine(staging, "studymoon.db");
+            if (File.Exists(DbPath))
+            {
+                bool cpOk = Checkpoint();
+                if (!TrySnapshotDb(stagedDb))
+                {
+                    if (File.Exists(stagedDb)) File.Delete(stagedDb);
+                    File.Copy(DbPath, stagedDb, true);
+                    backupWarnings.Add("数据库快照走降级拷贝，建议在无写入时复核备份");
+                }
+                if (!cpOk) backupWarnings.Add("WAL checkpoint 被阻塞，备份可能不含最近事务");
+            }
             CopyDirectory(AssetsDir, Path.Combine(staging, "assets"));
+            string docsDir = Path.Combine(Root, "docs");
+            if (Directory.Exists(docsDir)) CopyDocuments(docsDir, Path.Combine(staging, "docs"));
             if (File.Exists(StudyFile)) File.Copy(StudyFile, Path.Combine(staging, "study-v9.json"), true);
             if (File.Exists(SettingsFile)) File.Copy(SettingsFile, Path.Combine(staging, "settings.json"), true);
             if (File.Exists(path)) File.Delete(path);
             ZipFile.CreateFromDirectory(staging, path, CompressionLevel.Optimal, false, Encoding.UTF8);
+            string backupInfo = "已备份数据库、图片和资料库";
+            if (backupWarnings.Count > 0) backupInfo += "；" + string.Join("；", backupWarnings);
             Dictionary<string, object> res = new Dictionary<string, object>();
-            res["ok"] = true; res["path"] = path; res["info"] = "已完整备份（数据库 + 图片资源）";
+            res["ok"] = true; res["path"] = path; res["info"] = backupInfo;
             return res;
         }
         catch (Exception ex)
@@ -1360,13 +1445,32 @@ ON CONFLICT(id) DO UPDATE SET data=excluded.data,due_at=excluded.due_at,subject=
             string db = Path.Combine(staging, "studymoon.db");
             if (!File.Exists(db)) { res["ok"] = false; res["error"] = "备份中缺少 studymoon.db，无法恢复"; return res; }
             string safety = Path.Combine(BackupDir, "before_restore_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".zip");
-            string dummy; Backup(out dummy); if (File.Exists(dummy)) File.Copy(dummy, safety, true);
+            string dummy; var before = Backup(out dummy); if (!true.Equals(before["ok"])) return Fail("无法备份现有数据，恢复已中止"); if (File.Exists(dummy)) File.Copy(dummy, safety, true);
             SQLiteConnection.ClearAllPools();
             DeleteDbSidecars();
             File.Copy(db, DbPath, true);
             DeleteDbSidecars();
-            string assets = Path.Combine(staging, "assets");
-            if (Directory.Exists(assets)) CopyDirectory(assets, AssetsDir);
+            string restoreStamp = DateTime.Now.ToString("yyyyMMdd_HHmmss", CultureInfo.InvariantCulture);
+            string bakAssets = MoveAside(AssetsDir, restoreStamp);
+            string targetDocs = Path.Combine(Root, "docs");
+            string bakDocs = MoveAside(targetDocs, restoreStamp);
+            try
+            {
+                string assets = Path.Combine(staging, "assets");
+                if (Directory.Exists(assets)) CopyDirectory(assets, AssetsDir);
+                else Directory.CreateDirectory(AssetsDir);
+                string docsDir = Path.Combine(staging, "docs");
+                if (Directory.Exists(docsDir)) CopyDocuments(docsDir, targetDocs);
+                else Directory.CreateDirectory(targetDocs);
+                try { if (bakAssets != null && Directory.Exists(bakAssets)) Directory.Delete(bakAssets, true); } catch { }
+                try { if (bakDocs != null && Directory.Exists(bakDocs)) Directory.Delete(bakDocs, true); } catch { }
+            }
+            catch
+            {
+                try { if (bakAssets != null && Directory.Exists(bakAssets) && !Directory.Exists(AssetsDir)) Directory.Move(bakAssets, AssetsDir); } catch { }
+                try { if (bakDocs != null && Directory.Exists(bakDocs) && !Directory.Exists(targetDocs)) Directory.Move(bakDocs, targetDocs); } catch { }
+                throw;
+            }
             if (File.Exists(Path.Combine(staging, "study-v9.json"))) File.Copy(Path.Combine(staging, "study-v9.json"), StudyFile, true);
             if (File.Exists(Path.Combine(staging, "settings.json"))) File.Copy(Path.Combine(staging, "settings.json"), SettingsFile, true);
             res["ok"] = true; res["path"] = zipPath; res["info"] = "已恢复，恢复前数据已自动备份";

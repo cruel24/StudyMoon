@@ -27,6 +27,10 @@ const SYSTEM_PROMPT = [
   '8. folder 只能从用户提供的【已有文件夹】列表中选择最贴切的一个名称（优先写完整路径，如“化学 / 配位化学”）；没有合适的或列表为空时必须填空字符串 ""，绝对不要自造文件夹名。',
   '9. 当用户消息给出【当前笔记的选项卡】时，必须额外输出 cards 数组：严格按照用户给出的选项卡 id、标题、顺序与生成要求逐项生成内容，不得增删、改名、合并或跳过；要点列表用 {"id":"...","items":["..."]}，完整文本用 {"id":"...","text":"..."}，自测题用 {"id":"...","quiz":[{"question":"...","answer":"..."}]}。用户重命名了选项卡时，必须按新标题与新要求生成；凡是标记【已重定义】的选项卡（用户改名、自定义要求、改输出形式或新增），只能用 cards 按新要求返回，绝不能用旧用途内容顶替，对应旧字段（question/core/related/pitfalls/quiz）必须留空；自定义选项卡（id 以 custom_ 开头）只能通过 cards 返回。若用户消息明确说当前没有选项卡，cards 必须返回空数组 [] 且不要生成任何卡片内容。',
   '10. answer 与 analysis 用于回填刷题页：题目类（contentType=question）请给出原题的正确答案与简洁分步解析；若原材料或用户消息中已有标准答案则优先采用原材料答案。选择题的 answer 只能是 1~4 个选项字母（如 "D" 或多选 "AC"），严禁把公式、推导、选项原文或句子写进 answer，推导只能写在 analysis；mistakes[].correctAnswer 若对应本题也必须只写选项字母。作答前先核对题干关键词（如第一/第二、最大/最小、k 的取值、单位），再逐项验算，保证 answer 字母与 analysis 推导结论一致。',
+  '11. 原题保护：材料中已提供【原始题目】或题干原文时，必须保持原题题意、已知条件、符号与图形不变，不得改换题意、不得编造材料中没有的数据，也不得用其他题目、相邻章节或讲义内容顶替原题。',
+  '12. 截图优先：同时提供 OCR 文本与题目截图时，以原题截图为准核对题干、选项、公式、已知数据与图形；OCR 文本只是辅助，OCR 与截图冲突时以截图为准，不得被错误 OCR 带偏或据此改写题意。',
+  '13. 多题隔离：材料含【题目 1】【题目 2】等标记时，必须逐题独立处理，标题、核心知识点、解析与答案不得串题；每道题分别对应各自的题干、截图与答案，不得把一道题的条件或结论写到另一道题上。',
+  '14. 主题一致：输出的 title、core、analysis、cards 必须与原始题目属于同一主题；若发现已有内容与原题不符，一律以原题为准重新组织，不要套用其他章节或相邻知识点。',
   '公式与符号硬性规则（必须全部遵守）：',
   '- 所有数学公式、化学式、离子、电子排布、杂化、上下标都必须写成标准 LaTeX，并用 $...$ 包裹。',
   '- 化学式与反应优先用 mhchem：例如 $\\ce{H2O}$、$\\ce{[Co(NH3)6]^{3+}}$、$\\ce{Zn - 2e- -> Zn^2+}$；不要把化学式写成普通文本。',
@@ -39,9 +43,101 @@ const SYSTEM_PROMPT = [
   '- 普通文本中不要使用 **加粗**、# 标题、``` 代码块或 Markdown 表格。'
 ].join('\n')
 
+// ---------- 长文本切分：按段落/行边界优先，单段超长再按标点/硬切；不丢中间任何字符 ----------
+export function splitLongText(text, maxChars = 4200) {
+  if (text == null) return []
+  const raw = String(text).replace(/\r\n?/g, '\n')
+  if (!raw.trim()) return []
+  const limit = Math.max(1, Number(maxChars) || 4200)
+  if (raw.length <= limit) return [raw]
+
+  // 把一段超长文本按标点优先切成不超过 limit 的片段；切分点兜底为硬切
+  const hardCut = (seg) => {
+    const parts = []
+    while (seg.length > limit) {
+      const win = seg.slice(0, limit)
+      let cut = -1
+      for (const ch of ['。', '；', ';', '！', '？', '，', ',', ' ']) {
+        const i = win.lastIndexOf(ch)
+        if (i > cut) cut = i
+      }
+      cut = cut > 0 ? cut + 1 : limit
+      parts.push(seg.slice(0, cut))
+      seg = seg.slice(cut)
+    }
+    if (seg) parts.push(seg)
+    return parts
+  }
+
+  const chunks = []
+  let cur = ''
+  const flush = () => { if (cur.trim()) chunks.push(cur); cur = '' }
+  for (const line of raw.split('\n')) {
+    for (const piece of hardCut(line)) {
+      if (!piece) continue
+      if (cur && (cur + '\n' + piece).length > limit) flush()
+      cur = cur ? cur + '\n' + piece : piece
+      if (cur.length >= limit) flush()
+    }
+  }
+  flush()
+  return chunks
+}
+
+// ---------- 按【题目 n】标记拆题块；不按普通“1.”“2.”拆分，避免拆开一道题的小问 ----------
+export function splitQuestionBlocks(text) {
+  const raw = String(text || '').replace(/\r\n?/g, '\n').trim()
+  if (!raw) return []
+  const markRe = /(?:^|\n)\s*【\s*题目\s*([0-9０-９]+)\s*】/g
+  const matches = []
+  let m
+  while ((m = markRe.exec(raw)) != null) matches.push(m)
+  if (!matches.length) return [{ index: 1, label: '', text: raw }]
+  const blocks = []
+  const toArabic = (s) => s.replace(/[０-９]/g, d => String.fromCharCode(d.charCodeAt(0) - 0xFEE0))
+  matches.forEach((mm, i) => {
+    const num = parseInt(toArabic(mm[1]), 10) || i + 1
+    const start = mm.index + mm[0].length
+    const end = i + 1 < matches.length ? matches[i + 1].index : raw.length
+    const body = raw.slice(start, end).replace(/^\s*\n/, '').trim()
+    blocks.push({ index: num, label: '题目 ' + num, text: body })
+  })
+  return blocks
+}
+
+// ---------- 收集箱条目合并：保留多图/多题对应关系，块顺序与图片顺序一一对应 ----------
+export function mergeCaptureItems(items) {
+  const list = Array.isArray(items) ? items : []
+  const images = []
+  const blocks = []
+  const annotationPages = []
+  list.forEach((item, i) => {
+    if (!item) return
+    const shots = Array.isArray(item.shots) ? item.shots : []
+    const parts = []
+    const pushText = (t) => {
+      const s = String(t == null ? '' : t).trim()
+      if (s && !parts.includes(s)) parts.push(s)
+    }
+    pushText(item.text)
+    shots.forEach(shot => {
+      if (shot && shot.rel) {
+        images.push({ rel: shot.rel, caption: String(shot.text || ''), itemIndex: i + 1 })
+      }
+      pushText(shot.text)
+    })
+    if (Array.isArray(item.annotationPages)) {
+      item.annotationPages.forEach(p => { if (p != null && !annotationPages.includes(p)) annotationPages.push(p) })
+    }
+    let block = parts.join('\n')
+    if (list.length > 1) block = '【题目 ' + (i + 1) + '】\n' + block
+    if (block.trim()) blocks.push(block)
+  })
+  return { text: blocks.join('\n\n'), images, annotationPages }
+}
+
 export function buildStudyMessages(text, opts = {}) {
   const raw = String(text || '').replace(/\r\n?/g, '\n').trim()
-  const clipped = raw.length > 4800 ? raw.slice(0, 4600) + '\n…（后文截断）…\n' + raw.slice(-160) : raw
   const hints = []
   if (opts.title) hints.push('当前标题：' + opts.title)
   const allowedSubjects = Array.isArray(opts.subjects) ? opts.subjects.map(s => typeof s === 'string' ? s : (s && s.name)).filter(Boolean) : []
@@ -88,24 +184,24 @@ export function buildStudyMessages(text, opts = {}) {
       hints.push('旧字段 core/related/pitfalls/quiz/question 仅作兼容：只有未标记【已重定义】的内置选项卡才可同时回填对应旧字段；标记【已重定义】的选项卡对应旧字段必须留空（[] 或 ""），只通过 cards 返回。custom_ 开头的自定义选项卡只通过 cards 返回，数组元素请带上与上面完全一致的 id。')
     }
   }
+  if (opts.chunkNote) hints.push(String(opts.chunkNote))
+  if (opts.consistencyRetry) hints.push('上次生成的结果与原始题目主题不一致，请严格依据原始题目/截图重新生成：标题、核心知识点、解析必须与原始题目为同一主题，不得改换题意，也不得套用其他章节或相邻知识点。')
+  hints.push('【原题保护】材料中已提供【原始题目】或题干原文时，必须保持原题题意、条件、符号与图形不变，不得改换题意、不得用其他题目或章节内容顶替。')
+  hints.push('【截图优先】若同时提供 OCR 文字与题目截图，以原题截图为准核对题干、符号、选项与图形；OCR 只是辅助，OCR 与截图冲突时以截图为准，不得被错误 OCR 带偏。')
+  hints.push('【多题隔离】若材料含【题目 1】【题目 2】等标记，必须逐题独立处理，标题、知识点、解析与答案不得串题；每道题分别对应各自的题干、截图与答案。')
   const head = hints.length ? hints.join('\n') + '\n\n' : ''
   const user = raw
-    ? head + '请整理下面这段识别文本，直接输出 JSON：\n' + clipped
+    ? head + '请整理下面这段识别文本，直接输出 JSON：\n' + raw
     : head + '请识别题目截图中的题干、选项、公式与已知数据（不要遗漏关键条件），再按系统要求整理成学习卡片，直接输出 JSON。'
-  if (opts.image) {
-    return [
-      { role: 'system', content: SYSTEM_PROMPT },
-      {
-        role: 'user', content: [
-          { type: 'text', text: user },
-          { type: 'image_url', image_url: { url: opts.image } }
-        ]
-      }
-    ]
-  }
+  const images = []
+  if (opts.image) images.push(opts.image)
+  if (Array.isArray(opts.images)) opts.images.forEach(u => { if (u) images.push(u) })
+  const content = images.length
+    ? [{ type: 'text', text: user }, ...images.map(url => ({ type: 'image_url', image_url: { url } }))]
+    : user
   return [
     { role: 'system', content: SYSTEM_PROMPT },
-    { role: 'user', content: user }
+    { role: 'user', content }
   ]
 }
 
@@ -529,6 +625,167 @@ export function normalizeStudyResult(raw, fb = {}) {
   return { title, contentType, subject, folder, tags, question, answer, analysis, rejectedAnswer, core, related, pitfalls, quiz, mistakes, cards }
 }
 
+// ---------- 多分段 / 逐题结果合并：不修改入参 ----------
+function mergeUniqueStr(list) {
+  const out = []
+  for (const v of list || []) {
+    const s = String(v == null ? '' : v).trim()
+    if (s && !out.includes(s)) out.push(s)
+  }
+  return out
+}
+function quizKey(q) { return q && String(q.question || '').trim() }
+function mistakeKey(m) { return m ? (String(m.question || '') + '|' + String(m.title || '')).trim() : '' }
+
+export function mergeStudyResults(results) {
+  const list = Array.isArray(results) ? results.filter(r => r && typeof r === 'object') : []
+  if (!list.length) return null
+  const first = list[0]
+  const out = {
+    title: '', contentType: 'knowledge', subject: '', folder: '', tags: [],
+    question: '', answer: '', analysis: '', core: [], related: [], pitfalls: [],
+    quiz: [], mistakes: [], cards: []
+  }
+  const firstNonEmpty = key => {
+    for (const r of list) {
+      const v = r[key]
+      if (v != null && String(v).trim()) return String(v).trim()
+    }
+    return ''
+  }
+  out.subject = firstNonEmpty('subject')
+  out.folder = firstNonEmpty('folder')
+  // title：取第一个非占位标题，保序
+  for (const r of list) {
+    const t = String(r.title || '').trim()
+    if (t && !isPlaceholderText(t)) { out.title = t; break }
+  }
+  if (!out.title) out.title = String(first.title || '').trim()
+  // contentType：任一为 question 即 question
+  out.contentType = list.some(r => r.contentType === 'question') ? 'question' : (first.contentType || 'knowledge')
+  // question：非空唯一拼接，\n\n 分隔
+  const qParts = []
+  for (const r of list) {
+    const q = String(r.question || '').trim()
+    if (q && !qParts.includes(q)) qParts.push(q)
+  }
+  out.question = qParts.join('\n\n')
+  out.answer = firstNonEmpty('answer')
+  out.analysis = firstNonEmpty('analysis')
+  out.tags = mergeUniqueStr(list.flatMap(r => r.tags || []))
+  out.core = mergeUniqueStr(list.flatMap(r => r.core || []))
+  out.related = mergeUniqueStr(list.flatMap(r => r.related || []))
+  out.pitfalls = mergeUniqueStr(list.flatMap(r => r.pitfalls || []))
+  for (const r of list) {
+    for (const q of (r.quiz || [])) {
+      const k = quizKey(q)
+      if (k && !out.quiz.some(x => quizKey(x) === k)) out.quiz.push(q)
+    }
+  }
+  for (const r of list) {
+    for (const m of (r.mistakes || [])) {
+      const k = mistakeKey(m)
+      if (k && !out.mistakes.some(x => mistakeKey(x) === k)) out.mistakes.push(m)
+    }
+  }
+  // cards 按 id 合并：items 去重、text 非空换行拼接、quiz 去重
+  const cardMap = new Map()
+  const cardKey = s => String(s || '').trim().toLowerCase().replace(/\s+/g, '')
+  for (const r of list) {
+    for (const c of (r.cards || [])) {
+      if (!c) continue
+      const idKey = cardKey(c.id || '')
+      let existing = cardMap.get(idKey)
+      if (!existing) {
+        existing = { id: c.id || '', title: c.title || '', items: [], text: '', quiz: [] }
+        cardMap.set(idKey, existing)
+      }
+      for (const it of (c.items || [])) {
+        const s = String(it == null ? '' : it).trim()
+        if (s && !existing.items.includes(s)) existing.items.push(s)
+      }
+      const t = String(c.text || '').trim()
+      if (t) existing.text = existing.text ? existing.text + '\n' + t : t
+      for (const q of (c.quiz || [])) {
+        const k = quizKey(q)
+        if (k && !existing.quiz.some(x => quizKey(x) === k)) existing.quiz.push(q)
+      }
+    }
+  }
+  out.cards = [...cardMap.values()]
+  return out
+}
+
+// ---------- 确定性图文/主题一致性启发式检查（不联网） ----------
+const CONSISTENCY_STOPWORDS = new Set([
+  '判断', '计算', '求解', '已知', '如图', '所示', '下列', '以下', '问题', '我们', '可以',
+  '一个', '这个', '的是', '以及', '题目', '选项', '正确', '错误', '答案', '解析', '分析',
+  '说明', '写出', '给出', '关于', '根据', '哪种', '哪些', '属于', '上述', '其中', '对于',
+  '进行', '得到', '求出', '证明', '试求', '下列', '本题', '材料', '整理', '相关', '主要',
+  '定义', '概念', '公式', '规律', '条件', '结论', '下列', '下列'
+])
+
+function extractConsistencyKeywords(text) {
+  const set = new Set()
+  const raw = String(text || '')
+  const enRe = /[A-Za-z0-9]+(?:\.[0-9]+)*/g
+  let m
+  while ((m = enRe.exec(raw)) != null) {
+    const t = m[0].toLowerCase()
+    if (t.length >= 2 && !CONSISTENCY_STOPWORDS.has(t)) set.add(t)
+  }
+  const cjkRe = /[\u4e00-\u9fff]+/g
+  while ((m = cjkRe.exec(raw)) != null) {
+    const run = m[0]
+    if (run.length <= 4) {
+      if (!CONSISTENCY_STOPWORDS.has(run)) set.add(run)
+      continue
+    }
+    for (let i = 0; i + 2 <= run.length; i++) {
+      const bg = run.slice(i, i + 2)
+      if (!CONSISTENCY_STOPWORDS.has(bg)) set.add(bg)
+    }
+    for (let i = 0; i + 3 <= run.length; i += 3) {
+      const tg = run.slice(i, i + 3)
+      if (!CONSISTENCY_STOPWORDS.has(tg)) set.add(tg)
+    }
+  }
+  return set
+}
+
+export function checkStudyConsistency(sourceText, result) {
+  const sourceSet = extractConsistencyKeywords(sourceText)
+  const r = result && typeof result === 'object' ? result : {}
+  const resultText = [r.title, r.core, r.related, r.pitfalls, r.question, r.analysis]
+    .concat(Array.isArray(r.cards) ? r.cards : [])
+    .map(v => {
+      if (v == null) return ''
+      if (typeof v === 'object') return String(v.text || v.title || v.question || v.answer || '')
+      return String(v)
+    })
+    .join('\n')
+  const resultSet = extractConsistencyKeywords(resultText)
+  const sourceArr = [...sourceSet]
+  const matched = sourceArr.filter(k => resultSet.has(k) || resultText.includes(k))
+  const score = sourceArr.length ? matched.length / sourceArr.length : 1
+  const issues = []
+  const titleText = String(r.title || '')
+  const titleSet = extractConsistencyKeywords(titleText)
+  if (sourceArr.length >= 4) {
+    const titleHit = sourceArr.some(k => titleSet.has(k) || titleText.includes(k))
+    if (!titleHit && titleSet.size >= 2) issues.push('title_off_topic')
+    if (score < 0.15) issues.push('topic_off_topic')
+  }
+  const ok = sourceArr.length < 4 ? true : issues.length === 0
+  return {
+    ok,
+    score: Math.round(score * 1000) / 1000,
+    issues,
+    sourceKeywords: sourceArr,
+    resultKeywords: [...resultSet]
+  }
+}
+
 // ---------- 文档合并 ----------
 function stripLead(s) { return String(s || '').replace(/^\s*(?:\d+[.、)]|[-*•·])\s*/, '').trim() }
 function inlineP(s) { return P(...inlineNodes(stripLead(s), null, { autoChem: true })) }
@@ -578,10 +835,12 @@ export function composeStudyDoc(result, existingDoc, opts = {}) {
     : (managedCards.length ? extractStudyTabs(existingDoc, { contentType: result.contentType }) : defaultStudyTabs(result.contentType))
   const activeTabMap = new Map(activeTabs.map(t => [t.id, t]))
   const oldQ = oldCards.find(n => n.attrs && n.attrs.kind === 'question')
-  const qText = cleanQuestionText(result.question || opts.fallbackText || '')
   const oldQBlocks = oldQ && Array.isArray(oldQ.content) && oldQ.content.length ? oldQ.content : null
   const oldQRaw = oldQBlocks ? cleanQuestionText(plainFromDoc({ type: 'doc', content: oldQBlocks })) : ''
   const oldQUsable = !!(oldQBlocks && oldQRaw && !isQuestionPlaceholderText(oldQRaw))
+  const fallbackText = cleanQuestionText(opts.fallbackText || '')
+  // 原题保护：oldQUsable 的 oldQRaw > fallbackText > result.question(AI) > ''；已有原题/原始 OCR 文本绝不被 AI 覆盖
+  const qText = oldQUsable ? oldQRaw : (fallbackText || cleanQuestionText(result.question || ''))
 
   const report = opts.report && typeof opts.report === 'object' ? opts.report : null
   if (report) {
@@ -684,12 +943,16 @@ export function composeStudyDoc(result, existingDoc, opts = {}) {
 
     if (id === 'question') {
       const emptyPlaceholder = isKnowledge ? '知识点原文已保存，可在此补充内容。' : '截图已保存，可在此补充题干。'
-      const qBlocks = qText.trim() ? richFromText(qText, { autoChem: true }) : (oldQUsable ? oldQBlocks : [P(emptyPlaceholder)])
-      if (!qBlocks.length) qBlocks.push(P(emptyPlaceholder))
+      // oldQUsable：保留旧块（含原图片/属性），不用 AI 文本改写原文；否则按 qText 渲染
+      let qBlocks = oldQUsable
+        ? oldQBlocks
+        : (qText.trim() ? richFromText(qText, { autoChem: true }) : [P(emptyPlaceholder)])
+      if (!qBlocks.length) qBlocks = [P(emptyPlaceholder)]
       const qAttrs = { ...attrsBase }
       delete qAttrs.badge
       qAttrs.title = title
-      qAttrs.aiCorrected = true
+      // 不再以 aiCorrected=true 覆盖原题；保留原有属性但不改写原文
+      delete qAttrs.aiCorrected
       qAttrs.contentType = result.contentType || 'question'
       if (opts.sourceTitle) qAttrs.source = opts.sourceTitle
       pushUnique(report && report.updated, title)

@@ -84,14 +84,52 @@ static class QuestionAnalyzer
 
     public static int RuleCount() { return KnowledgeRules.Length; }
 
-    static readonly Regex OptionStart = new Regex(@"(?:^|\s)([A-DＡ-Ｄ])\s*[\.．、:：\)）]\s*", RegexOptions.Compiled);
+    // 与 Ocr.cs TryOptionAnchor / 选项单元格正则口径对齐：A–H（含 ASCII/全角小写、全角大写）
+    static readonly Regex OptionStart = new Regex(@"(?:^|\s)([A-Ha-hＡ-Ｈａ-ｈ])\s*[\.．、:：\)）]\s*", RegexOptions.Compiled);
 
     static string NormLetter(string s)
     {
         if (string.IsNullOrEmpty(s)) return "";
         char c = s.Trim()[0];
-        if (c >= 'Ａ' && c <= 'Ｄ') return ((char)('A' + (c - 'Ａ'))).ToString();
+        if (c >= 'Ａ' && c <= 'Ｈ') return ((char)('A' + (c - 'Ａ'))).ToString();
         return c.ToString().ToUpperInvariant();
+    }
+
+    /// <summary>归一化整串答案：全角/小写转半角大写，按出现顺序去重，仅保留 A–H 字母。</summary>
+    static string NormalizeAnswer(string s)
+    {
+        if (string.IsNullOrEmpty(s)) return "";
+        StringBuilder sb = new StringBuilder();
+        foreach (char raw in s.Trim())
+        {
+            char c = raw;
+            if (c >= 'ａ' && c <= 'ｈ') c = (char)('A' + (c - 'ａ'));
+            else if (c >= 'Ａ' && c <= 'Ｈ') c = (char)('A' + (c - 'Ａ'));
+            else c = char.ToUpperInvariant(c);
+            if (c >= 'A' && c <= 'H' && sb.ToString().IndexOf(c) < 0) sb.Append(c);
+        }
+        return sb.ToString();
+    }
+
+    /// <summary>保守判定续行：上一选项括号未闭合 / 以公式连接符结尾，或当前行以公式记号开头。</summary>
+    static bool IsOptionContinuation(string prevBody, string line)
+    {
+        if (string.IsNullOrEmpty(prevBody)) return false;
+        string t = (line ?? "").Trim();
+        if (t.Length == 0) return false;
+        int openP = 0, closeP = 0, openB = 0, closeB = 0;
+        foreach (char c in prevBody)
+        {
+            if (c == '(') openP++; else if (c == ')') closeP++;
+            else if (c == '[') openB++; else if (c == ']') closeB++;
+        }
+        if (openP > closeP || openB > closeB) return true;
+        string pb = prevBody.TrimEnd();
+        char last = pb[pb.Length - 1];
+        if (last == '\\' || last == ',' || last == '=' || last == '+' || last == '/' || last == '^' || last == '_' || last == '{' || last == '$' || last == '&') return true;
+        char f = t[0];
+        if (f == '\\' || f == '^' || f == '_' || f == '{' || f == '(' || f == '[') return true;
+        return false;
     }
 
     static string CleanLine(string s) { return (s ?? "").Replace("\u3000", " ").Trim(); }
@@ -183,43 +221,46 @@ static class QuestionAnalyzer
         List<string> followUps = new List<string>(), mistakes = new List<string>(), derived = new List<string>();
         bool inAnalysis = false;
         int firstOptionLine = -1;
+        string lastOptionKey = "", lastOptionText = "";
 
         for (int idx = 0; idx < lines.Count; idx++)
         {
             string line = lines[idx];
-            if (line.Length == 0) { continue; }
+            if (line.Length == 0) { lastOptionKey = ""; lastOptionText = ""; continue; }
             string rest;
             if (TryMeta(line, @"我的答案|用户答案|你的答案|我的作答|作答", out rest))
             {
-                inAnalysis = false;
+                inAnalysis = false; lastOptionKey = ""; lastOptionText = "";
                 if (rest.Length == 0 && idx + 1 < lines.Count && lines[idx + 1].Length > 0) rest = lines[++idx];
                 AddUnique(userAnswerParts, rest); continue;
             }
             if (TryMeta(line, @"正确答案|参考答案|标准答案|答案", out rest))
             {
-                inAnalysis = false;
+                inAnalysis = false; lastOptionKey = ""; lastOptionText = "";
                 if (rest.Length == 0 && idx + 1 < lines.Count && lines[idx + 1].Length > 0) rest = lines[++idx];
                 AddUnique(correctParts, rest); continue;
             }
             if (TryMeta(line, @"解析|解答|详解|解题思路|思路", out rest))
             {
-                inAnalysis = true;
+                inAnalysis = true; lastOptionKey = ""; lastOptionText = "";
                 AddUnique(analysisParts, rest);
                 continue;
             }
             if (TryMeta(line, @"追问|我的追问|学生追问", out rest))
             {
-                inAnalysis = false;
+                inAnalysis = false; lastOptionKey = ""; lastOptionText = "";
                 if (rest.Length == 0 && idx + 1 < lines.Count) rest = lines[++idx];
                 AddUnique(followUps, rest); continue;
             }
             if (TryMeta(line, @"易错点|易错|常见错误|误区|注意事项", out rest))
             {
+                lastOptionKey = ""; lastOptionText = "";
                 if (rest.Length > 0) AddUnique(mistakes, rest);
                 continue;
             }
             if (TryMeta(line, @"变式题|变式|拓展题|衍生题|举一反三|练习", out rest))
             {
+                lastOptionKey = ""; lastOptionText = "";
                 if (rest.Length > 0) AddUnique(derived, rest); continue;
             }
             // inline option line(s): A. xxx B. xxx C. xxx
@@ -228,22 +269,40 @@ static class QuestionAnalyzer
             {
                 if (firstOptionLine < 0) firstOptionLine = idx;
                 inAnalysis = false;
-                foreach (KeyValuePair<string, string> kv in inline) AddOption(options, kv.Key, kv.Value);
+                foreach (KeyValuePair<string, string> kv in inline)
+                {
+                    AddOption(options, kv.Key, kv.Value);
+                    lastOptionKey = kv.Key;
+                    KeyValuePair<string, string> lv = options.FirstOrDefault(x => x.Key == kv.Key);
+                    lastOptionText = lv.Value;
+                }
                 continue;
             }
-            // single option line
-            Match sm = Regex.Match(line, @"^\s*([A-DＡ-Ｄ])\s*[\.．、:：\)）]\s*(.*)$");
+            // single option line: 标号 A–H / 全角 / 小写；支持「（A）括号包裹」与标点两种写法
+            Match sm = Regex.Match(line, @"^\s*[（(]?\s*([A-Ha-hＡ-Ｈａ-ｈ])\s*(?:[）)][\s\.．、:：,，]*(?<b>.*)|[\.．、:：,，]\s*(?<b>.*)|$)");
             if (sm.Success)
             {
                 if (firstOptionLine < 0) firstOptionLine = idx;
                 inAnalysis = false;
-                AddOption(options, NormLetter(sm.Groups[1].Value), sm.Groups[2].Value);
+                string label = NormLetter(sm.Groups[1].Value);
+                AddOption(options, label, sm.Groups["b"].Value);
+                lastOptionKey = label;
+                KeyValuePair<string, string> lv = options.FirstOrDefault(x => x.Key == label);
+                lastOptionText = lv.Value;
                 continue;
             }
             if (inAnalysis) { AddUnique(analysisParts, line); continue; }
             if (firstOptionLine < 0) stemLines.Add(line);
+            else if (lastOptionKey.Length > 0 && IsOptionContinuation(lastOptionText, line))
+            {
+                // 公式选项换行续行：并入上一选项，不丢公式片段
+                AddOption(options, lastOptionKey, line);
+                KeyValuePair<string, string> lv = options.FirstOrDefault(x => x.Key == lastOptionKey);
+                lastOptionText = lv.Value;
+            }
             else
             {
+                lastOptionKey = ""; lastOptionText = "";
                 // continuation lines after options: if it looks like a follow-up question keep separately
                 if (line.EndsWith("？") || line.EndsWith("?")) AddUnique(followUps, line);
                 else if (analysisParts.Count > 0) AddUnique(analysisParts, line);
@@ -258,14 +317,14 @@ static class QuestionAnalyzer
         if (stem.Length == 0 && raw.Length > 0 && options.Count == 0) stem = raw;
 
         // derive mistakes / steps from option pair when answers are present
-        string ua = NormLetter(userAnswer);
-        string ca = NormLetter(correctAnswer);
+        string ua = NormalizeAnswer(userAnswer);
+        string ca = NormalizeAnswer(correctAnswer);
         List<string> reasoning = new List<string>();
-        if (ua.Length > 0 && ua.Length <= 4 && Regex.IsMatch(ua, "^[A-D]+$"))
+        if (ua.Length > 0 && ua.Length <= 8 && Regex.IsMatch(ua, "^[A-H]+$"))
         {
             foreach (char c in ua)
             {
-                if (ca.Length == 1 && c.ToString() != ca)
+                if (ca.Length == 0 || ca.IndexOf(c) < 0)
                 {
                     KeyValuePair<string, string> opt = options.FirstOrDefault(x => x.Key == c.ToString());
                     string ot = string.IsNullOrEmpty(opt.Key) ? "" : ("：" + opt.Value);
@@ -273,10 +332,13 @@ static class QuestionAnalyzer
                 }
             }
         }
-        if (ca.Length == 1 && Regex.IsMatch(ca, "^[A-D]$"))
+        if (ca.Length > 0 && Regex.IsMatch(ca, "^[A-H]+$"))
         {
-            KeyValuePair<string, string> opt = options.FirstOrDefault(x => x.Key == ca);
-            if (!string.IsNullOrEmpty(opt.Key)) AddUnique(reasoning, "正确选项 " + ca + "：" + opt.Value);
+            foreach (char c in ca)
+            {
+                KeyValuePair<string, string> opt = options.FirstOrDefault(x => x.Key == c.ToString());
+                if (!string.IsNullOrEmpty(opt.Key)) AddUnique(reasoning, "正确选项 " + c + "：" + opt.Value);
+            }
         }
         foreach (string s in SplitSentences(analysis))
         {

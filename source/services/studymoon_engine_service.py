@@ -32,6 +32,7 @@ V10.6-M 变化：
 import argparse
 import base64
 import hashlib
+import hmac
 import importlib.util
 import io
 import json
@@ -50,6 +51,10 @@ DEMO = False
 HERE = os.path.dirname(os.path.abspath(__file__))
 MODELS_DIR = os.environ.get("SM_MODELS_DIR") or os.path.join(HERE, "models")
 MAX_BODY = 32 * 1024 * 1024
+# 服务令牌（SM_TOKEN 环境变量 / --token 传入）：为空时仅允许回环调用；配置后所有请求需带
+# X-StudyMoon-Token 头。非回环绑定必须配置令牌，否则拒绝启动（fail-closed）。
+SERVICE_TOKEN = os.environ.get("SM_TOKEN", "").strip()
+LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
 
 
 # ----------------------------------------------------------------- 硬件专项优化（Intel 14 代混合架构 / NVIDIA RTX 50 系）
@@ -1147,8 +1152,17 @@ class Handler(BaseHTTPRequestHandler):
     def _key(self):
         return (self.path or "/").split("?", 1)[0].strip("/").lower()
 
+    def _authorized(self):
+        if not SERVICE_TOKEN:
+            return True
+        provided = self.headers.get("X-StudyMoon-Token", "") or ""
+        return hmac.compare_digest(provided, SERVICE_TOKEN)
+
     def do_GET(self):  # noqa: N802
         key = self._key()
+        if not self._authorized():
+            self._send(401, {"ok": False, "error": "未授权：缺少或无效的服务令牌"})
+            return
         caps, models, providers = capability_report()
         if key in ("", "health", "status"):
             self._send(200, {"ok": True, "engine": ENGINE_NAME, "version": VERSION, "mode": "demo" if DEMO else "auto",
@@ -1174,6 +1188,9 @@ class Handler(BaseHTTPRequestHandler):
         key = self._key()
         if key not in KEYS:
             self._send(404, {"ok": False, "error": "未知端点：" + key})
+            return
+        if not self._authorized():
+            self._send(401, {"ok": False, "error": "未授权：缺少或无效的服务令牌"})
             return
         try:
             length = int(self.headers.get("Content-Length") or "0")
@@ -1201,9 +1218,9 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 res = embed_text(body.get("text", ""))
             self._send(200, res)
-        except Exception as ex:  # noqa: BLE001
+        except Exception:  # noqa: BLE001
             traceback.print_exc()
-            self._send(500, {"ok": False, "error": "服务内部错误：" + str(ex)})
+            self._send(500, {"ok": False, "error": "服务内部错误（详情见服务日志）"})
 
 
 def _boost_priority():
@@ -1251,17 +1268,27 @@ def warmup(keys):
 
 
 def main():
-    global DEMO, MODELS_DIR
+    global DEMO, MODELS_DIR, SERVICE_TOKEN
     ap = argparse.ArgumentParser(description="StudyMoon V10.6-M engine service")
     ap.add_argument("--host", default=os.environ.get("SM_HOST", "127.0.0.1"))
     ap.add_argument("--port", type=int, default=int(os.environ.get("SM_PORT", "8767")))
+    ap.add_argument("--token", default=os.environ.get("SM_TOKEN", ""), help="服务令牌；非回环绑定必须配置")
     ap.add_argument("--demo", action="store_true", help="演示模式：不加载任何模型，返回协议样例")
     ap.add_argument("--models-dir", default=MODELS_DIR)
     ap.add_argument("--warmup", default="", help="启动前预热指定引擎，逗号分隔：ocr,embed,formula,handwriting")
     args = ap.parse_args()
+    SERVICE_TOKEN = (args.token or "").strip()
     DEMO = bool(args.demo or os.environ.get("SM_DEMO", "") == "1")
     MODELS_DIR = args.models_dir
     os.makedirs(MODELS_DIR, exist_ok=True)
+    is_loopback = args.host in LOOPBACK_HOSTS
+    if not is_loopback and not SERVICE_TOKEN:
+        sys.stderr.write(
+            "拒绝绑定非回环地址 %s：未配置服务令牌。仅 127.0.0.1 / localhost / ::1 可无令牌启动；"
+            "如需局域网访问，请先通过 SM_TOKEN 或 --token 配置令牌。\n" % args.host)
+        sys.exit(2)
+    if not is_loopback:
+        sys.stderr.write("警告：服务绑定非回环地址 %s，将对同一局域网可见；令牌校验已启用。\n" % args.host)
     _boost_priority()
     print("runtime: cpu_threads=%s p_cores=%s e_cores=%s device=%s gpu=%s" % (
         CPU_THREADS, os.environ.get("SM_CPU_P_CORES", "?"), os.environ.get("SM_CPU_E_CORES", "?"),

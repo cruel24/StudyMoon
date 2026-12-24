@@ -1,5 +1,5 @@
 // V11.0：学习阶段默认学科预设（大学四年共用一套，高中/初中各自一套，均可自定义）
-export const APP_VERSION = 'V11.3.2'
+export const APP_VERSION = 'V12.1.0'
 
 export const STUDY_STAGES = ['大一', '大二', '大三', '大四', '高中', '初中']
 

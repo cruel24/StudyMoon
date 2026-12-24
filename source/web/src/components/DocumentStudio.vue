@@ -4,9 +4,9 @@
     <div v-if="!doc" class="doc-empty-home">
       <div class="deh-orb"><FileText :size="30" /></div>
       <h2>资料库</h2>
-      <p>把 <b>PDF</b> 或 <b>Word（.docx）</b> 直接拖进窗口，或点击导入：软件会保留原版式阅读、自动识别扫描页、切分题目与知识点，并支持原位刷题和增量整理成笔记。</p>
+      <p>拖入照片、截图、PDF 或 Word 文档，自动识别题目和公式。你可以对照原图练习，或带着题目向 AI 提问。</p>
       <div class="deh-actions">
-        <button class="btn primary" @click="importDocsPick"><Upload :size="14" />导入 PDF / Word</button>
+        <button class="btn primary" @click="importDocsPick"><Upload :size="14" />导入照片 / PDF / Word</button>
       </div>
       <div v-if="state.documents.length" class="deh-docs">
         <button v-for="d in state.documents" :key="d.id" class="deh-doc-card" @click="openDocument(d.id)">
@@ -19,6 +19,7 @@
         </button>
       </div>
       <div class="deh-tips">
+        <span><Check :size="12" />照片支持 JPG、PNG、WebP 和 BMP，未识别出文字时也会保留原图</span>
         <span><Check :size="12" />PDF 保留原版式，扫描页自动 OCR（可暂停）</span>
         <span><Check :size="12" />Word 流式排版，旧版 .doc 自动检测本机 Word/WPS 转换</span>
         <span><Check :size="12" />只整理新增内容，手动改过的块 AI 不再改动</span>
@@ -37,7 +38,7 @@
               <option value="">自动识别（按题目）{{ doc.autoSubject ? ' · ' + doc.autoSubject : '' }}</option>
               <option v-for="s in docSubjectOptions" :key="s.name" :value="s.name">{{ s.name }}</option>
             </select>
-            <span v-if="doc.kind === 'pdf' && doc.stats?.ocrPages" class="ds-ocr-pill">OCR {{ doc.stats.ocrPages }} 页</span>
+            <span v-if="doc.stats?.ocrPages" class="ds-ocr-pill">OCR {{ doc.stats.ocrPages }} 页</span>
             <span v-if="doc.blocks?.length" class="ds-count-pill">{{ doc.stats?.questions || 0 }} 题 · {{ doc.stats?.knowledge || 0 }} 知识点</span>
             <span v-if="doc.stats?.parser" class="ds-ai-pill" :class="{ ai: doc.stats.parser === 'ai' }" :title="doc.stats.parser === 'ai' ? '本题目结构由外部模型识别生成' : '本题目结构由本地规则切分；外部模型不可用时自动使用'">{{ doc.stats.parser === 'ai' ? 'AI 智能切题' : '本地规则切题' }}</span>
           </div>
@@ -107,8 +108,8 @@
               <option v-for="p in pageNumbers" :key="p" :value="p">第 {{ p }} 页</option>
             </select>
           </div>
-          <div class="outline-list">
-            <button v-for="b in outlineBlocks" :key="b.id" class="ol-item" :class="[b.type, { active: selectedId === b.id, organized: hasNote(b), manual: b.manualEdit }]"
+          <div class="outline-list" @scroll.passive="onOutlineScroll">
+            <button v-for="b in visibleOutlineBlocks" :key="b.id" class="ol-item" :class="[b.type, { active: selectedId === b.id, organized: hasNote(b), manual: b.manualEdit }]"
                     @contextmenu.prevent.stop="onBlockMenu($event, b)" @click="selectOutlineBlock(b)">
               <span class="ol-badge" :class="b.type">{{ b.type === 'question' ? '题' : '知' }}</span>
               <span class="ol-main">
@@ -126,6 +127,7 @@
                 <span v-else-if="b.type === 'question' && progressOf(b)?.grade === 'correct'" class="st-dot right" title="答对"></span>
               </span>
             </button>
+            <button v-if="outlineBlocks.length > visibleOutlineBlocks.length" class="ol-more" type="button" data-testid="doc-outline-more" @click="loadMoreOutline">已显示 {{ visibleOutlineBlocks.length }} / {{ outlineBlocks.length }} · 加载更多</button>
             <div v-if="!outlineBlocks.length" class="ol-empty">
               {{ filterType === 'knowledge' && !knowledgeCount ? '这份资料没有识别到独立知识点（可把某道题在编辑里改为知识点）' : '当前筛选下没有内容' }}
             </div>
@@ -150,6 +152,10 @@
                   <button class="icon-btn" title="放大" @click="setPdfZoom(pdfZoom + 0.15)"><ZoomIn :size="14" /></button>
                   <button class="icon-btn" title="适合宽度" @click="setPdfZoom(1.15)"><RotateCcw :size="13" /></button>
                 </div>
+              </template>
+              <template v-else-if="doc.kind === 'image'">
+                <span class="word-pill"><ImageIcon :size="13" />{{ currentPageMeta?.ocr ? '照片已识别' : '已保留原图' }}</span>
+                <button class="btn sm" @click="askPhoto"><Sparkles :size="13" />看图提问</button>
               </template>
               <template v-else>
                 <span class="word-pill"><FileText :size="13" />Word 流式排版 · 支持直接选中复制下方图文</span>
@@ -182,6 +188,15 @@
                   <pre v-if="pageText" class="ptp-text">{{ pageText }}</pre>
                   <div v-else class="ptp-empty">本页是图片/扫描页，暂未提取到文字。可点击右上角「重新解析」重试 OCR，或切到「整理」把本页内容块人工补全后整理。</div>
                 </div>
+              </template>
+              <template v-else-if="doc.kind === 'image'">
+                <div v-if="pageTextOpen" class="page-text-panel">
+                  <div class="ptp-head"><b>照片识别结果</b><button class="btn sm" @click="copyCurrentPageText"><Copy :size="12" />复制</button></div>
+                  <pre class="ptp-text">{{ pageText || '尚未识别到文字，可在刷题页手动编辑。' }}</pre>
+                </div>
+                <button v-if="currentPageMeta?.ocrRel" class="photo-reader" title="点击放大" @click="previewPhoto(currentPageMeta.ocrRel)">
+                  <img :src="assetUrl(currentPageMeta.ocrRel)" alt="题目照片" />
+                </button>
               </template>
               <!-- Word 流式排版 -->
               <template v-else>
@@ -240,17 +255,30 @@
                       {{ progressLabel(progressOf(practiceBlock).grade) }}
                     </span>
                     <span class="spacer"></span>
+                    <button class="btn sm" @click="askBlock(practiceBlock)"><Sparkles :size="13" />问 AI</button>
                     <button class="icon-btn" title="编辑这道题（题干/选项/答案/类型）" @click="openEdit(practiceBlock)"><Edit3 :size="13" /></button>
                   </div>
 
                   <div class="q-stem"><MathText :text="practiceBlock.text || '（无题干文字）'" /></div>
-                  <!-- 刷题模式不再自动蹦出整页/裁切原图；确实需要对照扫描原图时由用户手动展开 -->
-                  <div v-if="practiceBlock.imageRel" class="q-image-opt">
-                    <button class="q-img-toggle" type="button" data-testid="doc-practice-image-toggle" @click="practiceImageOpen = !practiceImageOpen">
-                      <ImageIcon :size="12" />{{ practiceImageOpen ? '收起原题截图' : '对照原题截图（默认收起）' }}
+                  <div v-if="practiceBlock.photoRel" class="q-image">
+                    <img :src="assetUrl(practiceBlock.photoRel)" alt="插入的照片" style="cursor: zoom-in" @click="previewPhoto(practiceBlock.photoRel)" />
+                  </div>
+                  <!-- V11.3.5：OCR 自动裁出的原题装置图/干涉图，在刷题（解题）模式直接展示，点击可看大图 -->
+                  <div v-if="figuresOf(practiceBlock).length" class="q-figures" data-testid="doc-practice-figures">
+                    <figure v-for="(f, fi) in figuresOf(practiceBlock)" :key="fi" class="q-figure" :title="f.caption || '点击查看大图'" @click="previewFigure(f)">
+                      <img :src="assetUrl(f.rel)" :alt="f.caption || ('第' + (practiceBlock.num || '') + '题图')" />
+                      <figcaption><ImageIcon :size="11" />{{ f.caption || ('第' + (practiceBlock.num || '') + '题图') }}<span class="qf-zoom">点击放大</span></figcaption>
+                    </figure>
+                  </div>
+                  <!-- V12.0.0：解题模式默认收起原题目照片（照片文档原图 / PDF 原题截图 / 题块截图），保留可点击展开与原图放大入口。 -->
+                  <div v-if="practiceBlock.imageRel || (isPdf && practiceBlock.rect)" class="q-image-opt">
+                    <button class="q-img-toggle" type="button" data-testid="doc-practice-image-toggle" :aria-expanded="practiceImageOpen" @click="togglePracticeImage">
+                      <ImageIcon :size="12" />{{ practiceImageOpen ? (doc.kind === 'image' ? '收起原题照片' : '收起原题截图') : (doc.kind === 'image' ? '展开原题照片' : '展开原题截图') }}
                     </button>
                     <div v-if="practiceImageOpen" class="q-image">
-                      <img :src="assetUrl(practiceBlock.imageRel)" alt="原题图" />
+                      <button v-if="previewError" class="btn sm" @click="loadPracticeImage(true)">从原文重新截取</button>
+                      <img v-else-if="practiceBlock.imageRel" class="short-preview" :class="{ 'photo-origin': doc.kind === 'image' }" :src="assetUrl(practiceBlock.imageRel)" :alt="doc.kind === 'image' ? '原题照片' : '原题图'" title="点击放大原题截图" @click="previewPhoto(practiceBlock.imageRel, doc.kind === 'image' ? '原题照片' : '原题截图')" @error="previewError = true" />
+                      <span v-else class="faint">正在从原文截取题图…</span>
                     </div>
                   </div>
 
@@ -260,7 +288,10 @@
                             :class="{ selected: isOptionSelected(o.key), correct: answerVisible && optionIsCorrect(o.key), wrong: answerVisible && isOptionSelected(o.key) && !optionIsCorrect(o.key) }"
                             @contextmenu.prevent.stop="onOptionMenu($event, practiceBlock, o)" @click="onOptionClick($event, o.key)">
                       <span class="qo-key">{{ o.key }}</span>
-                      <span class="qo-text"><MathText :text="o.text" :break-lines="false" /></span>
+                      <span class="qo-text">
+                        <img v-if="o.imgRel" class="qo-img" :src="assetUrl(o.imgRel)" :alt="'选项 ' + o.key" draggable="false" />
+                        <MathText v-else :text="o.text" :break-lines="false" />
+                      </span>
                     </button>
                     <div v-if="isMultiAnswer(practiceBlock)" class="qo-hint">多选题：可点选多个选项</div>
                   </div>
@@ -451,7 +482,7 @@
                 <span class="faint">已整理 {{ allPreview.organized }} · 待整理 {{ allPreview.newCount }} · 手动保护 {{ allPreview.manual }}</span>
               </div>
               <div class="org-list">
-                <div v-for="b in outlineBlocks" :key="'org-' + b.id" class="org-row" :class="{ active: selectedId === b.id, manual: b.manualEdit }" @contextmenu.prevent.stop="onBlockMenu($event, b)">
+                <div v-for="b in visibleOutlineBlocks" :key="'org-' + b.id" class="org-row" :class="{ active: selectedId === b.id, manual: b.manualEdit }" @contextmenu.prevent.stop="onBlockMenu($event, b)">
                   <span class="ol-badge" :class="b.type">{{ b.type === 'question' ? '题' : '知' }}</span>
                   <div class="or-main">
                     <b>{{ b.title || (b.type === 'question' ? '第' + (b.num || '?') + '题' : '知识点') }}</b>
@@ -479,6 +510,7 @@
                     <button v-if="isPdf" class="icon-btn" title="定位到原文" @click="locateBlock(b)"><ArrowUpRight :size="12" /></button>
                   </div>
                 </div>
+                <button v-if="outlineBlocks.length > visibleOutlineBlocks.length" class="ol-more" type="button" data-testid="doc-org-more" @click="loadMoreOutline">已显示 {{ visibleOutlineBlocks.length }} / {{ outlineBlocks.length }} · 加载更多</button>
                 <div v-if="!outlineBlocks.length" class="ol-empty">没有可整理的内容块，可调整左上方筛选或重新解析资料。</div>
               </div>
             </div>
@@ -487,8 +519,8 @@
       </div>
 
       <!-- 内容块编辑弹层 -->
-      <div v-if="editing" class="block-edit-mask" @click.self="editing = null">
-        <div class="block-edit-card">
+      <div v-if="editing" class="block-edit-mask" @click.self="!editSaving && (editing = null)">
+        <div class="block-edit-card" :inert="editSaving" @paste="pastePhoto" @drop="dropPhoto" @dragover.prevent>
           <div class="bec-head">
             <b><Edit3 :size="15" />编辑内容块</b>
             <button class="icon-btn" @click="editing = null"><X :size="15" /></button>
@@ -512,6 +544,22 @@
             <label>标题<input v-model="editing.title" maxlength="60" placeholder="如：第3题 · 氧化还原" /></label>
             <label>章节 / 考点<input v-model="editing.chapter" maxlength="60" placeholder="如：光的干涉 / 第二章" /></label>
           </div>
+          <div class="photo-tools">
+            <input ref="editPhotoInput" type="file" hidden accept=".png,.jpg,.jpeg,.bmp,.webp" @change="pickPhoto" />
+            <button class="btn sm" :disabled="photoBusy" title="也可以拖入或粘贴照片" @click="editPhotoInput?.click()"><ImageIcon :size="13" />{{ editing.photoRel ? '更换照片' : '插入照片' }}</button>
+            <button v-if="editing.photoRel" class="btn sm" :disabled="photoBusy" @click="editing.photoRel = ''; editing.ocrText = ''">移除附图</button>
+            <button v-if="editImage || isPdf" class="btn sm" :disabled="photoBusy" @click="recognizePhoto">{{ photoBusy ? '处理中…' : '识别图片文字' }}</button>
+            <button class="btn primary sm" :disabled="photoBusy" @click="askBlock(editingBlock, editing)"><Sparkles :size="13" />问 AI 解题</button>
+          </div>
+          <img v-if="editImage" class="photo-preview" :src="assetUrl(editImage)" alt="题图预览" title="点击放大" @click="previewPhoto(editImage)" />
+          <div v-if="editing.ocrText" class="bec-block">
+            <textarea v-model="editing.ocrText" rows="3" spellcheck="false"></textarea>
+            <div class="photo-tools">
+              <button class="btn sm" @click="editing.text = [editing.text, editing.ocrText].filter(Boolean).join('\n'); editing.ocrText = ''">追加到题干</button>
+              <button class="btn sm" @click="editing.text = editing.ocrText; editing.ocrText = ''">替换题干</button>
+              <button class="btn sm" @click="editing.ocrText = ''">丢弃识别结果</button>
+            </div>
+          </div>
           <label class="bec-block">题干 / 知识点正文
             <textarea v-model="editing.text" rows="7" spellcheck="false"></textarea>
           </label>
@@ -526,7 +574,7 @@
             <button v-if="editingBlock && editingBlock.manualEdit" class="btn sm" @click="resetFromEditor">恢复自动整理资格</button>
             <span class="spacer"></span>
             <button class="btn" @click="editing = null">取消</button>
-            <button class="btn primary" @click="saveEdit"><Save :size="13" />保存修改</button>
+            <button class="btn primary" :disabled="photoBusy || editSaving" @click="saveEdit"><Save :size="13" />{{ editSaving ? '保存中…' : '保存修改' }}</button>
           </div>
         </div>
       </div>
@@ -593,7 +641,8 @@ import {
 import { assetUrl, call } from '../lib/bridge.js'
 import { imeBlur } from '../lib/ime.js'
 import { renderPdfPage } from '../lib/pdfCache.js'
-import { blockFullText } from '../lib/docParser.js'
+import { blockFullText, cleanOcrText } from '../lib/docParser.js'
+import { savePhoto, askAboutQuestion } from '../lib/photo.js'
 import { parseChoiceAnswerKeys, choiceKeysFor, isChoiceBlock } from '../lib/choiceAnswer.js'
 import { loadMemory, saveMemory } from '../lib/memory.js'
 import { openContextMenu, selectedTextAt, editableTargetAt, editableSelection, insertIntoEditable, deleteEditableSelection, selectAllEditable, contextMenu } from '../lib/contextMenu.js'
@@ -613,6 +662,30 @@ const renderSeq = { v: 0 }
 const selectedId = ref('')
 const practiceAnswer = ref('')
 const practiceImageOpen = ref(false)
+const previewError = ref(false)
+async function loadPracticeImage(regenerate = false) {
+  const block = practiceBlock.value
+  if (!isPdf.value || !block?.rect || mode.value !== 'practice') return
+  const rel = await ensureBlockImage(doc.value, block, regenerate)
+  if (practiceBlock.value === block) previewError.value = !rel
+}
+// V12.0.0：折叠态不预裁题图，用户展开时再截取，减少切题阻塞。
+function togglePracticeImage() {
+  practiceImageOpen.value = !practiceImageOpen.value
+  if (practiceImageOpen.value) loadPracticeImage()
+}
+function figuresOf(b) {
+  return ((b && b.figures) || []).filter(f => f && f.rel)
+}
+function previewFigure(f) {
+  const figs = figuresOf(practiceBlock.value)
+  if (!f || !f.rel || !figs.length) return
+  openImagePreview({
+    title: `第 ${practiceBlock.value?.num || practiceQIndex.value + 1} 题图`,
+    images: figs.map(x => ({ rel: x.rel, caption: x.caption || '题图' })),
+    index: Math.max(0, figs.indexOf(f))
+  })
+}
 const showAnswerMap = ref({})
 const hideAnswerMap = ref({})
 const answerSheetOpen = ref(false)
@@ -756,6 +829,7 @@ function onDocScroll(m, event) {
     scrollSnapshot.practice = top
   } else {
     scrollSnapshot[m] = top
+    if (m === 'organize') maybeLoadMoreOutline(el)
   }
   if (mode.value === m) queueDocViewSave()
 }
@@ -918,6 +992,25 @@ const outlineBlocks = computed(() => blocks.value.filter(b => {
   if (outlinePage.value && b.page !== outlinePage.value) return false
   return true
 }))
+// V12.0.0：大文档（上千内容块）首屏只渲染前 120 项，滚动/点按钮渐进加载；避免切换模式、点题时整列 DOM 重排卡顿。
+const OUTLINE_PAGE_SIZE = 120
+const outlineShowLimit = ref(OUTLINE_PAGE_SIZE)
+const visibleOutlineBlocks = computed(() => {
+  const all = outlineBlocks.value
+  return all.length > outlineShowLimit.value ? all.slice(0, outlineShowLimit.value) : all
+})
+function loadMoreOutline() {
+  const total = outlineBlocks.value.length
+  if (outlineShowLimit.value >= total) return
+  outlineShowLimit.value = Math.min(total, outlineShowLimit.value + OUTLINE_PAGE_SIZE)
+}
+function maybeLoadMoreOutline(el) {
+  if (!el) return
+  if (el.scrollTop + el.clientHeight >= el.scrollHeight - 320) loadMoreOutline()
+}
+function onOutlineScroll(e) { maybeLoadMoreOutline(e && e.currentTarget) }
+watch([() => (doc.value && doc.value.id) || '', filterType, outlinePage], () => { outlineShowLimit.value = OUTLINE_PAGE_SIZE })
+watch(() => blocks.value.length, () => { outlineShowLimit.value = OUTLINE_PAGE_SIZE })
 const selectedBlock = computed(() => blocks.value.find(b => b.id === selectedId.value) || null)
 const practiceBlock = computed(() => {
   const s = blocks.value.find(b => b.id === selectedId.value && b.type === 'question')
@@ -1037,7 +1130,8 @@ function docExtLabel(d) {
   return (e || '资料').replace('.', '').toUpperCase()
 }
 function progressOf(b) { return b && doc.value && doc.value.progress ? doc.value.progress[b.id] || null : null }
-function hasNote(b) { return !!(b && b.noteId && state.notes.some(n => n.id === b.noteId && !n.deletedAt)) }
+const activeNoteIds = computed(() => new Set((state.notes || []).filter(n => n && !n.deletedAt).map(n => n.id)))
+function hasNote(b) { return !!(b && b.noteId && activeNoteIds.value.has(b.noteId)) }
 function noteTitleOf(b) {
   const n = b && b.noteId ? state.notes.find(x => x.id === b.noteId) : null
   return (n && n.title) || (b && b.noteTitle) || '已整理笔记'
@@ -1522,11 +1616,79 @@ function onScratchMenu(e) {
 }
 
 // ---------- 内容块编辑 ----------
+const editPhotoInput = ref(null)
+const editSaving = ref(false)
+const photoBusy = ref(false)
+const editImage = computed(() => editing.value?.photoRel || editingBlock.value?.imageRel || '')
+function previewPhoto(rel, title = '题目照片') {
+  if (rel) openImagePreview({ title, images: [{ rel, caption: title }] })
+}
+async function attachPhoto(file) {
+  const draft = editing.value
+  if (!file || !draft || photoBusy.value) return
+  photoBusy.value = true
+  try {
+    const rel = await savePhoto(file)
+    if (editing.value === draft) { draft.photoRel = rel; draft.ocrText = '' }
+  } catch (e) { toast(e.message || '插入照片失败', 'error') }
+  finally { photoBusy.value = false }
+}
+function pickPhoto(event) {
+  const file = event.target.files?.[0]
+  event.target.value = ''
+  attachPhoto(file)
+}
+function pastePhoto(event) {
+  const file = Array.from(event.clipboardData?.files || []).find(f => f.type.startsWith('image/'))
+  if (file) { event.preventDefault(); event.stopPropagation(); attachPhoto(file) }
+}
+function dropPhoto(event) {
+  const file = Array.from(event.dataTransfer?.files || []).find(f => f.type.startsWith('image/'))
+  if (file) { event.preventDefault(); attachPhoto(file) }
+}
+async function recognizePhoto() {
+  const draft = editing.value
+  if (!draft || photoBusy.value) return
+  photoBusy.value = true
+  try {
+    const rel = editImage.value || await ensureBlockImage(doc.value, editingBlock.value)
+    if (!rel) throw new Error('没有可识别的题图，请先插入照片')
+    // 与 store.js / StudyCardView / docParser 口径一致：先标准识别，结果为空时以 forceEnhance 增强重试一次；
+    // 仅保留 forceEnhance，不引入 forceExternal/forceFormula（全局策略由宿主统一约束）。
+    let result = '', lastInfo = ''
+    for (const attempt of [{ rel }, { rel, forceEnhance: true }]) {
+      let res = null
+      try { res = await call('ocrAsset', attempt, 120000) } catch (e) { lastInfo = e && e.message || ''; continue }
+      if (editing.value !== draft) return
+      lastInfo = (res && res.info) || lastInfo
+      result = cleanOcrText(res && res.text || '')
+      if (result) break
+    }
+    if (!result) throw new Error(lastInfo || '没有识别到文字，请尝试更清晰的图片')
+    draft.ocrText = result
+  } catch (e) { toast(e.message || '未能识别照片', 'error') }
+  finally { photoBusy.value = false }
+}
+async function askPhoto() {
+  const d = doc.value
+  try { await askAboutQuestion(pageText.value, currentPageMeta.value?.ocrRel, '照片', () => doc.value === d) }
+  catch (e) { toast(e.message, 'error') }
+}
+async function askBlock(block, draft = null) {
+  const d = doc.value
+  if (!d || !block) return
+  try {
+    const text = draft ? [draft.text, draft.optionsText].filter(Boolean).join('\n') : blockFullText({ ...block, answer: '', analysis: '' })
+    const rel = (draft || block).photoRel || await ensureBlockImage(d, block)
+    const stillCurrent = () => doc.value === d && (draft ? editing.value === draft : practiceBlock.value === block)
+    await askAboutQuestion(text, rel, draft ? '题目编辑' : '刷题', stillCurrent)
+  } catch (e) { toast(e.message || '打开 AI 提问失败', 'error') }
+}
 function openEdit(b) {
   if (!b) return
   const manualDocSubj = doc.value && doc.value.subject && doc.value.subjectManual !== false ? doc.value.subject : ''
   editing.value = {
-    id: b.id, type: b.type || 'question', title: b.title || '', text: b.text || '',
+    id: b.id, type: b.type || 'question', title: b.title || '', text: b.text || '', photoRel: b.photoRel || '', ocrText: '',
     subject: manualDocSubj || b.subject || '', chapter: b.chapter || '',
     optionsText: (b.options || []).map(o => `${o.key}. ${o.text}`).join('\n'),
     answer: b.answer || '', analysis: b.analysis || ''
@@ -1543,16 +1705,36 @@ function parseOptionsText(txt) {
 async function saveEdit() {
   const e = editing.value
   if (!e || !doc.value) return
-  const text = String(e.text || '').trim()
+  const text = String(e.text || '').trim() || (e.photoRel ? '请结合附图作答' : '')
   if (!text) { toast('正文不能为空', 'info'); return }
   const opts = e.type === 'question' ? parseOptionsText(e.optionsText) : []
+  // V11.3.6：手动编辑保留原卷选项裁图（未改动占位文本“见原卷选项图”时继续用清晰原图）
+  if (e.type === 'question' && doc.value) {
+    const oldBlock = (doc.value.blocks || []).find(b => b && b.id === e.id)
+    const oldOpts = (oldBlock && oldBlock.options) || []
+    for (const o of opts) {
+      const prev = oldOpts.find(p => p && String(p.key).toUpperCase() === String(o.key).toUpperCase())
+      if (prev && prev.imgRel && (!o.text || o.text === '见原卷选项图')) {
+        o.imgRel = prev.imgRel
+        o.fromCrop = true
+        o.text = prev.text || '见原卷选项图'
+      }
+    }
+  }
   const patch = {
+    photoRel: e.photoRel || '',
     type: e.type === 'knowledge' ? 'knowledge' : 'question',
     title: String(e.title || '').trim() || (e.type === 'knowledge' ? '知识点' : '第' + ((editingBlock.value && editingBlock.value.num) || '?') + '题'),
     text, options: opts, answer: e.type === 'question' ? String(e.answer || '').trim() : '', analysis: e.type === 'question' ? String(e.analysis || '').trim() : '',
     subject: String(e.subject || '').trim(), chapter: String(e.chapter || '').trim()
   }
-  patchDocBlock(doc.value.id, e.id, patch, true)
+  if (editSaving.value || photoBusy.value) return
+  editSaving.value = true
+  let saved = false
+  try { saved = await patchDocBlock(doc.value.id, e.id, patch, true, true) }
+  finally { editSaving.value = false }
+  if (!saved) { toast('尚未写入磁盘。请检查存储空间及数据目录权限后重试。', 'error'); return }
+  if (editing.value !== e) return
   editing.value = null
   toast('已保存修改，并标记为「手动改过」；后续批量 AI 整理不会再改动它', 'success')
 }
@@ -2219,6 +2401,7 @@ function isButtonLike(t) {
   return !!t.closest('button, a, [role="button"], [role="link"], [role="menuitem"]')
 }
 function practiceOverlayOpen() {
+  if (editing.value || document.querySelector('.moon-ask')) return true
   if (state.dialog && state.dialog.open) return true
   if (contextMenu.value && contextMenu.value.open) return true
   const m = state.modals || {}
@@ -2397,8 +2580,12 @@ watch([readerPage, pdfZoom, filterType, outlinePage, pageTextOpen], () => {
   if (!docRestoreActive) queueDocViewSave()
 })
 watch(mode, (m) => { if (m !== 'practice') answerSheetOpen.value = false })
-watch(() => practiceBlock.value && practiceBlock.value.id, () => {
+watch([practiceBlock, mode], () => {
+  previewError.value = false
+  // V12.0.0：每次进入/切换题目默认收起原题照片，用户仍可点击「展开原题照片/原题截图」按需截取查看。
   practiceImageOpen.value = false
+}, { immediate: true })
+watch(() => practiceBlock.value && practiceBlock.value.id, () => {
   scratchDraw = null
   if (mode.value === 'practice' && scratchOpen.value) nextTick(() => { setupScratchCanvas(); fitScratchPos(false) })
 })
@@ -2522,7 +2709,9 @@ onBeforeUnmount(() => {
 .ol-tabs button.active { background: var(--card); color: var(--accent); font-weight: 700; box-shadow: 0 1px 4px rgba(0,0,0,.12); }
 .ol-page-filter { height: 26px; width: 100%; border-radius: 7px; border: 1px solid var(--line); background: var(--field); color: var(--text-2); font-size: 11.5px; padding: 0 6px; outline: none; }
 .outline-list { flex: 1; overflow: auto; padding: 6px; display: flex; flex-direction: column; gap: 4px; }
-.ol-item { display: flex; align-items: flex-start; gap: 7px; padding: 7px 7px; border-radius: 9px; border: 1px solid transparent; text-align: left; color: var(--text-2); background: transparent; }
+.ol-item { display: flex; align-items: flex-start; gap: 7px; padding: 7px 7px; border-radius: 9px; border: 1px solid transparent; text-align: left; color: var(--text-2); background: transparent; content-visibility: auto; contain-intrinsic-size: auto 54px; }
+.ol-more { flex: none; margin: 6px 4px 2px; padding: 6px 8px; border-radius: 8px; border: 1px dashed var(--line); background: var(--field); color: var(--muted); font-size: 11px; cursor: pointer; }
+.ol-more:hover { color: var(--accent); border-color: var(--line-strong); }
 .ol-item:hover { background: var(--accent-softer); color: var(--text); }
 .ol-item.active { background: var(--accent-soft); color: var(--text); border-color: var(--line-strong); }
 .ol-item.manual { border-left: 2px solid var(--amber); }
@@ -2616,11 +2805,19 @@ onBeforeUnmount(() => {
 .q-flag.wrong { color: var(--danger); background: var(--pink-soft); }
 .q-flag.reference, .q-flag.ungraded { color: var(--amber); background: color-mix(in srgb, var(--amber) 14%, transparent); }
 .q-stem { font-size: 14.5px; line-height: 1.85; color: var(--text); margin-bottom: 12px; white-space: pre-wrap; word-break: break-word; user-select: text; }
+.q-figures { display: flex; flex-wrap: wrap; gap: 12px; margin: 2px 0 14px; align-items: flex-start; }
+.q-figure { margin: 0; padding: 6px; border: 1px solid var(--line); border-radius: 10px; background: #fff; cursor: zoom-in; max-width: min(100%, 340px); box-shadow: 0 2px 8px rgba(0,0,0,.08); transition: border-color .15s, transform .15s; }
+.q-figure:hover { border-color: var(--accent); transform: translateY(-1px); }
+.q-figure img { display: block; max-width: 100%; max-height: 230px; width: auto; height: auto; border-radius: 4px; }
+.q-figure figcaption { display: flex; align-items: center; gap: 4px; margin-top: 5px; font-size: 11px; color: #4a5568; }
+.q-figure .qf-zoom { margin-left: auto; color: var(--accent); font-weight: 600; }
 .q-image-opt { margin: 0 0 12px; }
 .q-img-toggle { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; padding: 3px 8px; border-radius: 7px; border: 1px solid var(--line); background: var(--field); color: var(--muted); cursor: pointer; }
 .q-img-toggle:hover { color: var(--accent); border-color: var(--line-strong); }
 .q-image { margin: 8px 0 0; }
 .q-image img { max-width: 100%; max-height: 360px; border-radius: 8px; border: 1px solid var(--line); }
+.q-image img.short-preview { max-height: 128px; cursor: zoom-in; }
+.q-image img.short-preview.photo-origin { max-height: 360px; }
 .q-options { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
 .q-option { display: flex; align-items: flex-start; gap: 9px; padding: 9px 11px; border-radius: 10px; border: 1px solid var(--line); background: var(--field); text-align: left; color: var(--text-2); font-size: 13.5px; line-height: 1.65; }
 .q-option:hover { border-color: var(--line-strong); color: var(--text); }
@@ -2629,6 +2826,7 @@ onBeforeUnmount(() => {
 .q-option.wrong { border-color: var(--danger); background: var(--pink-soft); color: var(--text); }
 .qo-key { width: 22px; height: 22px; border-radius: 6px; background: var(--card); border: 1px solid var(--line-strong); display: inline-flex; align-items: center; justify-content: center; font-size: 11.5px; font-weight: 700; flex-shrink: 0; color: var(--accent); }
 .qo-text { flex: 1; min-width: 0; }
+.qo-img { display: block; height: auto; max-height: 72px; max-width: min(100%, 340px); width: auto; object-fit: contain; object-position: left center; background: #fff; border-radius: 6px; padding: 3px 7px; box-sizing: border-box; border: 1px solid rgba(255,255,255,.08); }
 .qo-hint { font-size: 11px; color: var(--faint); }
 .q-input-wrap { margin-bottom: 12px; }
 .q-input { width: 100%; border-radius: 10px; border: 1px solid var(--line-strong); background: var(--field); color: var(--text); font-size: 13.5px; line-height: 1.7; padding: 10px 12px; resize: vertical; outline: none; font-family: inherit; }
@@ -2742,6 +2940,10 @@ onBeforeUnmount(() => {
 .or-chip.todo { color: var(--muted); background: var(--field); }
 
 /* 编辑弹层 */
+.photo-tools { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.photo-preview { align-self: flex-start; max-width: 100%; max-height: 110px; border: 1px solid var(--line); border-radius: 8px; cursor: zoom-in; }
+.photo-reader { display: block; margin: 0 auto; padding: 0; background: none; border: 0; cursor: zoom-in; }
+.photo-reader img { display: block; max-width: 100%; height: auto; border-radius: 8px; }
 .block-edit-mask { position: absolute; inset: 0; z-index: 40; background: rgba(8, 10, 20, .55); display: flex; align-items: center; justify-content: center; padding: 18px; }
 .block-edit-card { width: min(720px, 100%); max-height: 92%; overflow: auto; background: var(--card); border: 1px solid var(--line-strong); border-radius: 16px; padding: 16px 18px 14px; box-shadow: var(--shadow-lg); display: flex; flex-direction: column; gap: 10px; }
 .bec-head { display: flex; align-items: center; justify-content: space-between; }

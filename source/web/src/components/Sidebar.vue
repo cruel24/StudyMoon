@@ -16,7 +16,6 @@
         <Search :size="14" />
         <input v-model="state.nav.search" placeholder="筛选笔记、标签…" spellcheck="false" />
         <button v-if="state.nav.search" class="clear-search" @click="state.nav.search = ''"><X :size="13" /></button>
-        <span v-else class="kbd">/</span>
       </div>
 
       <div ref="sideScrollEl" class="side-scroll" @scroll.passive="onSideScroll">
@@ -44,7 +43,7 @@
             <Inbox :size="15" /><span>收集箱</span>
             <span v-if="state.inbox.length" class="badge">{{ state.inbox.length }}</span>
           </button>
-          <button :class="{ active: state.nav.view === 'docs' }" data-testid="nav-docs" title="资料库：拖入 PDF / Word，在软件内阅读、刷题、整理" @click="setView('docs')">
+          <button :class="{ active: state.nav.view === 'docs' }" data-testid="nav-docs" title="资料库：拖入 照片 / PDF / Word，在软件内阅读、刷题、整理" @click="setView('docs')">
             <FileText :size="15" /><span>资料库</span><span class="row-count">{{ state.documents.length }}</span>
           </button>
           <button :class="{ active: isAllActive }" @click="goAll">
@@ -59,7 +58,7 @@
 
         <!-- 学科：支持新建/重命名/删除、把笔记拖到学科、把学科拖到文件夹 -->
         <section class="tree-sec">
-          <div class="sec-head" @click="state.expanded.subjects = !state.expanded.subjects">
+          <div class="sec-head" role="button" tabindex="0" @click="state.expanded.subjects = !state.expanded.subjects" @keydown="onRowKeydown($event, () => state.expanded.subjects = !state.expanded.subjects)">
             <ChevronDown :size="13" class="chev" :class="{ closed: !state.expanded.subjects }" />
             <span>学科</span>
             <span class="sec-count">{{ subjectList.length }}</span>
@@ -75,8 +74,10 @@
                  @dragover.prevent="onSubjectRootDragOver" @dragleave="onSubjectRootDragLeave" @drop.prevent="onSubjectRootDrop">
               <div v-for="s in unassignedSubjects" :key="s.name" class="subject-item draggable"
                    :class="{ active: state.nav.subject === s.name, empty: !subjectCounts[s.name], dragging: dragSubjectName === s.name, 'drag-over': dragOverSubject === s.name }"
+                   role="button" tabindex="0" :aria-current="state.nav.subject === s.name ? 'true' : undefined"
                    draggable="true" :title="'点击筛选「' + s.name + '」；可把笔记拖到这里；右键管理'"
                    @click="filterSubject(s.name)" @contextmenu.prevent="openSubjectMenu($event, s)"
+                   @keydown="onRowKeydown($event, () => filterSubject(s.name))"
                    @dragstart.stop="onSubjectDragStart($event, s.name)" @dragend="clearDragState"
                    @dragover.stop.prevent="onSubjectDragOver($event, s.name)" @dragleave.stop="onSubjectDragLeave($event, s.name)" @drop.stop.prevent="onSubjectDrop($event, s.name)">
                 <span class="dot" :style="{ background: s.color }"></span>
@@ -91,7 +92,7 @@
 
         <!-- 文件夹 -->
         <section class="tree-sec">
-          <div class="sec-head" @click="state.expanded.folders = !state.expanded.folders">
+          <div class="sec-head" role="button" tabindex="0" @click="state.expanded.folders = !state.expanded.folders" @keydown="onRowKeydown($event, () => state.expanded.folders = !state.expanded.folders)">
             <ChevronDown :size="13" class="chev" :class="{ closed: !state.expanded.folders }" />
             <span>文件夹</span>
             <span class="sec-count">{{ state.folders.length }}</span>
@@ -105,7 +106,9 @@
             </div>
             <template v-for="root in folderTree" :key="root.id">
               <div class="folder-row" :class="{ active: state.nav.folderId === root.id, 'drag-over': dragOverFolder === root.id }" :draggable="true"
+                   role="button" tabindex="0" :aria-current="state.nav.folderId === root.id ? 'true' : undefined"
                    @click="filterFolder(root.id)" @contextmenu.prevent="openFolderMenu($event, root)"
+                   @keydown="onRowKeydown($event, () => filterFolder(root.id))"
                    @dragstart="onFolderDragStart($event, root)" @dragend="clearDragState" @dragover.prevent="onFolderDragOver($event, root)" @dragleave="dragOverFolder = ''" @drop.prevent="onFolderDrop($event, root)">
                 <FolderOpen v-if="state.nav.folderId === root.id" :size="15" :style="{ color: root.color }" />
                 <Folder v-else :size="15" :style="{ color: root.color }" />
@@ -115,8 +118,10 @@
               </div>
               <div v-for="sub in (subjectsByFolder[root.id] || [])" :key="'sub-' + sub.name" class="folder-subject-row"
                    :class="{ active: state.nav.subject === sub.name, 'drag-over': dragOverSubject === sub.name, dragging: dragSubjectName === sub.name }"
+                   role="button" tabindex="0" :aria-current="state.nav.subject === sub.name ? 'true' : undefined"
                    draggable="true" title="已归入该文件夹的学科；点击筛选，拖动可换文件夹或移出"
                    @click="filterSubject(sub.name)" @contextmenu.prevent="openSubjectMenu($event, sub)"
+                   @keydown="onRowKeydown($event, () => filterSubject(sub.name))"
                    @dragstart.stop="onSubjectDragStart($event, sub.name)" @dragend="clearDragState"
                    @dragover.stop.prevent="onSubjectDragOver($event, sub.name)" @dragleave.stop="onSubjectDragLeave($event, sub.name)" @drop.stop.prevent="onSubjectDrop($event, sub.name)">
                 <CornerDownRight :size="12" class="faint" />
@@ -126,7 +131,9 @@
               </div>
               <template v-for="child in (root.children || [])" :key="'child-group-' + child.id">
                 <div class="folder-row child" :class="{ active: state.nav.folderId === child.id, 'drag-over': dragOverFolder === child.id }" :draggable="true"
+                     role="button" tabindex="0" :aria-current="state.nav.folderId === child.id ? 'true' : undefined"
                      @click="filterFolder(child.id)" @contextmenu.prevent="openFolderMenu($event, child)"
+                     @keydown="onRowKeydown($event, () => filterFolder(child.id))"
                      @dragstart="onFolderDragStart($event, child)" @dragend="clearDragState" @dragover.prevent="onFolderDragOver($event, child)" @dragleave="dragOverFolder = ''" @drop.prevent="onFolderDrop($event, child)">
                   <CornerDownRight :size="13" class="faint" />
                   <span class="dot sm" :style="{ background: child.color }"></span>
@@ -135,8 +142,10 @@
                 </div>
                 <div v-for="sub in (subjectsByFolder[child.id] || [])" :key="'sub-' + child.id + '-' + sub.name" class="folder-subject-row child"
                      :class="{ active: state.nav.subject === sub.name, 'drag-over': dragOverSubject === sub.name, dragging: dragSubjectName === sub.name }"
+                     role="button" tabindex="0" :aria-current="state.nav.subject === sub.name ? 'true' : undefined"
                      draggable="true" title="已归入该子文件夹的学科；点击筛选，拖动可换文件夹或移出"
                      @click="filterSubject(sub.name)" @contextmenu.prevent="openSubjectMenu($event, sub)"
+                     @keydown="onRowKeydown($event, () => filterSubject(sub.name))"
                      @dragstart.stop="onSubjectDragStart($event, sub.name)" @dragend="clearDragState"
                      @dragover.stop.prevent="onSubjectDragOver($event, sub.name)" @dragleave.stop="onSubjectDragLeave($event, sub.name)" @drop.stop.prevent="onSubjectDrop($event, sub.name)">
                   <CornerDownRight :size="12" class="faint" />
@@ -153,7 +162,7 @@
 
         <!-- 标签：支持拖动标签到分组归类 -->
         <section class="tree-sec">
-          <div class="sec-head" @click="state.expanded.tags = !state.expanded.tags">
+          <div class="sec-head" role="button" tabindex="0" @click="state.expanded.tags = !state.expanded.tags" @keydown="onRowKeydown($event, () => state.expanded.tags = !state.expanded.tags)">
             <ChevronDown :size="13" class="chev" :class="{ closed: !state.expanded.tags }" />
             <span>标签</span>
             <span class="sec-count">{{ allTags.length }}</span>
@@ -167,7 +176,9 @@
             </div>
             <div v-for="g in tagGroupList" :key="g.id" class="tag-group">
               <div class="tag-group-row" :class="{ active: state.nav.tagGroup === g.id, 'drag-over': dragOverGroup === g.id }"
+                   role="button" tabindex="0" :aria-current="state.nav.tagGroup === g.id ? 'true' : undefined"
                    @click="filterTagGroup(g.id)" @contextmenu.prevent="openTagGroupMenu($event, g)"
+                   @keydown="onRowKeydown($event, () => filterTagGroup(g.id))"
                    @dragover.prevent="onTagGroupDragOver($event, g.id)" @dragleave="onTagGroupDragLeave($event, g.id)" @drop.prevent="onTagGroupDrop($event, g.id)">
                 <button class="tg-toggle" :title="isTagGroupOpen(g.id) ? '收起分组' : '展开分组'" @click.stop="toggleTagGroup(g.id)">
                   <ChevronDown :size="12" class="chev" :class="{ closed: !isTagGroupOpen(g.id) }" />
@@ -206,18 +217,20 @@
 
         <div class="side-divider"></div>
 
-        <!-- V11.0 资料库：PDF / Word 文档 -->
+        <!-- V11.0 资料库：照片 / PDF / Word 文档 -->
         <section v-if="state.documents.length || state.nav.view === 'docs'" class="tree-sec docs-sec">
-          <div class="sec-head" @click="docsOpen = !docsOpen">
+          <div class="sec-head" role="button" tabindex="0" @click="docsOpen = !docsOpen" @keydown="onRowKeydown($event, () => docsOpen = !docsOpen)">
             <ChevronDown :size="13" class="chev" :class="{ closed: !docsOpen }" />
             <span>资料文档</span>
             <span class="sec-count">{{ state.documents.length }}</span>
             <span class="spacer"></span>
-            <button class="sec-action" title="导入 PDF / Word 资料" @click.stop="importDocsPick"><Plus :size="14" /></button>
+            <button class="sec-action" title="导入 照片 / PDF / Word 资料" @click.stop="importDocsPick"><Plus :size="14" /></button>
           </div>
           <div v-show="docsOpen" class="doc-list-wrap">
             <div v-for="d in state.documents" :key="d.id" class="doc-item" :class="{ active: state.nav.view === 'docs' && d.id === state.activeDocId, error: d.status === 'error' }"
-                 @click="openDocument(d.id)" @contextmenu.prevent.stop="openDocMenu($event, d)" :title="d.filename || d.title">
+                 role="button" tabindex="0" :aria-current="(state.nav.view === 'docs' && d.id === state.activeDocId) ? 'true' : undefined"
+                 @click="openDocument(d.id)" @contextmenu.prevent.stop="openDocMenu($event, d)" :title="d.filename || d.title"
+                 @keydown="onRowKeydown($event, () => openDocument(d.id))">
               <FileText :size="13" class="doc-ico" />
               <span class="doc-name">{{ d.title || d.filename || '未命名资料' }}</span>
               <span v-if="d.status === 'parsing'" class="doc-st parsing">解析中</span>
@@ -225,15 +238,15 @@
               <span v-else class="row-count">{{ (d.stats && d.stats.questions) || 0 }}题</span>
               <button class="doc-del" title="删除资料（保留已整理的笔记）" @click.stop="removeDocFromSidebar(d)"><X :size="11" /></button>
             </div>
-            <button class="doc-import-row" @click="importDocsPick"><Plus :size="12" /><span>导入 PDF / Word（也可直接拖入窗口）</span></button>
+            <button class="doc-import-row" @click="importDocsPick"><Plus :size="12" /><span>导入 照片 / PDF / Word</span></button>
           </div>
         </section>
 
         <div class="side-divider" v-if="state.documents.length || state.nav.view === 'docs'"></div>
 
         <!-- 笔记列表 -->
-        <section class="notes-sec">
-          <div class="sec-head" @click="state.expanded.notes = !state.expanded.notes">
+        <section class="notes-sec" ref="notesSecEl">
+          <div class="sec-head" role="button" tabindex="0" @click="state.expanded.notes = !state.expanded.notes" @keydown="onRowKeydown($event, () => state.expanded.notes = !state.expanded.notes)">
             <ChevronDown :size="13" class="chev" :class="{ closed: !state.expanded.notes }" />
             <span>{{ navTitle }}</span>
             <span class="sec-count">{{ filteredNotes.length }}</span>
@@ -242,7 +255,9 @@
           </div>
           <div v-show="state.expanded.notes" class="note-list">
             <div v-for="n in filteredNotes" :key="n.id" class="note-item" :class="{ active: n.id === state.currentId, trashed: !!n.deletedAt }" draggable="true"
-                 @click="selectNote(n.id)" @contextmenu.prevent="openNoteMenu($event, n)" @dragstart="onNoteDragStart($event, n)" @dragend="clearDragState">
+                 role="button" tabindex="0" :aria-current="n.id === state.currentId ? 'true' : undefined"
+                 @click="selectNote(n.id)" @contextmenu.prevent="openNoteMenu($event, n)" @dragstart="onNoteDragStart($event, n)" @dragend="clearDragState"
+                 @keydown="onRowKeydown($event, () => selectNote(n.id))">
               <div class="note-top">
                 <span class="note-dot" :style="{ background: subjectColors[n.subject] || subjectColors['其他'] || colorForSubject(n.subject) }"></span>
                 <span class="note-title"><MathText :text="n.title || '未命名笔记'" :break-lines="false" /></span>
@@ -282,7 +297,7 @@
   <!-- 移动到文件夹 -->
   <Teleport to="body">
     <div v-if="moveNote" class="modal-mask" @mousedown.self="moveNote = null">
-      <div class="modal" style="width: 380px">
+      <div ref="panelRef" class="modal" style="width: 380px" role="dialog" aria-modal="true" aria-label="移动到文件夹">
         <div class="modal-head"><div><h3>移动到文件夹</h3><div class="sub"><MathText :text="moveNote.title" :break-lines="false" /></div></div></div>
         <div class="modal-body move-list">
           <button class="move-row" :class="{ active: !moveNote.folderId }" @click="doMove(null)"><Folder :size="15" /><span>未分类</span></button>
@@ -320,6 +335,8 @@ const folderInput = ref(null)
 const subjectEdit = ref(null)
 const subjectInput = ref(null)
 const moveNote = ref(null)
+const panelRef = ref(null)
+let lastActive = null
 const dragOverFolder = ref('')
 const dragSubjectName = ref('')
 const dragOverSubject = ref('')
@@ -335,7 +352,9 @@ const collapsedTagGroups = ref({})
 let tagBlurLock = false
 const docsOpen = ref(true)
 const sideScrollEl = ref(null)
+const notesSecEl = ref(null)
 let sideScrollTimer = null
+let filterScrollTimer = null
 let sideScrollSaved = 0
 let sideMemReady = false
 function saveSideMemory() {
@@ -371,6 +390,27 @@ async function removeDocFromSidebar(d) {
 const favoriteCount = computed(() => activeNotes.value.filter(n => n.favorite).length)
 const isAllActive = computed(() => state.nav.view === 'notes' && !state.nav.recent && !state.nav.subject && !state.nav.folderId && !state.nav.tag && !state.nav.tagGroup)
 const hasFilter = computed(() => !!(state.nav.subject || state.nav.folderId || state.nav.tag || state.nav.tagGroup || state.nav.search))
+// V11.3.9：点左侧学科 / 文件夹 / 标签筛选后，把笔记结果区滚到侧栏顶部；
+// 否则笔记列表排在标签/资料区下方，小屏只露出第一张卡片，看起来像“计数 5 实际只有 1 题”。
+const activeNavFilterKey = computed(() => [state.nav.subject || '', state.nav.folderId || '', state.nav.tag || '', state.nav.tagGroup || ''].join('\u001f'))
+function revealFilteredNoteList() {
+  if (!activeNavFilterKey.value.replace(/\u001f/g, '')) return
+  state.expanded.notes = true
+  nextTick(() => {
+    const sc = sideScrollEl.value
+    const sec = notesSecEl.value
+    if (!sc || !sec) return
+    const top = Math.max(0, sc.scrollTop + sec.getBoundingClientRect().top - sc.getBoundingClientRect().top - 4)
+    const max = Math.max(0, sc.scrollHeight - sc.clientHeight)
+    sc.scrollTop = Math.min(max, top)
+    if (filterScrollTimer) clearTimeout(filterScrollTimer)
+    filterScrollTimer = setTimeout(() => { filterScrollTimer = null; saveSideMemory() }, 380)
+  })
+}
+watch(activeNavFilterKey, (val, old) => {
+  if (!val || val === old) return
+  revealFilteredNoteList()
+})
 const emptyText = computed(() => {
   if (state.nav.view === 'trash') return '回收站是空的'
   if (state.nav.view === 'favorites') return '还没有收藏的笔记'
@@ -590,11 +630,11 @@ function openDocMenu(e, d) {
     { label: '打开资料', desc: '恢复上次阅读位置与模式', icon: FolderOpen, action: () => openDocument(d.id) },
     { label: '复制资料标题', icon: Copy, action: () => copyText(name, { message: '已复制资料标题' }) },
     { sep: true },
-    { label: '导入新资料…', desc: '选择 PDF / Word 文件导入', icon: Plus, action: () => importDocsPick() },
+    { label: '导入新资料…', desc: '选择 照片 / PDF / Word 文件导入', icon: Plus, action: () => importDocsPick() },
     { sep: true },
     { label: '删除资料', desc: '保留已整理的笔记与错题', icon: Trash2, danger: true, action: async () => { if (await confirmDialog({ title: '删除资料', message: `删除资料《${name}》？`, detail: '已整理出的笔记和错题会保留。', danger: true, confirmText: '删除资料' })) deleteDocument(d.id) } }
   ]
-  openContextMenu(e, { title: name, subtitle: 'PDF / Word 资料 · ' + ((d.stats && d.stats.questions) || 0) + ' 题', icon: BookOpen, tone: 'blue', items })
+  openContextMenu(e, { title: name, subtitle: '照片 / PDF / Word 资料 · ' + ((d.stats && d.stats.questions) || 0) + ' 题', icon: BookOpen, tone: 'blue', items })
 }
 function openFolderMenu(e, f) {
   openContextMenu(e, {
@@ -680,6 +720,33 @@ watch(() => state.currentId, (id) => {
   })
 })
 
+const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+function focusableIn(el) { return [...(el ? el.querySelectorAll(FOCUSABLE) : [])].filter(x => x.offsetParent !== null) }
+function onRowKeydown(e, activate) {
+  if (e.target !== e.currentTarget) return
+  if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); activate() }
+}
+function onShellKeydown(e) {
+  if (e.isComposing) return
+  if (e.key === 'Escape') { if (moveNote.value) moveNote.value = null; return }
+  if (e.key === 'Tab' && moveNote.value) {
+    const list = focusableIn(panelRef.value)
+    if (!list.length) { e.preventDefault(); return }
+    e.preventDefault()
+    const idx = list.indexOf(document.activeElement)
+    const next = e.shiftKey ? (idx <= 0 ? list.length - 1 : idx - 1) : (idx < 0 || idx === list.length - 1 ? 0 : idx + 1)
+    list[next].focus()
+  }
+}
+watch(moveNote, (m) => {
+  if (m) {
+    lastActive = document.activeElement
+    nextTick(() => { const list = focusableIn(panelRef.value); if (list.length) list[0].focus() })
+  } else {
+    const el = lastActive; lastActive = null
+    if (el && typeof el.focus === 'function') { try { el.focus() } catch (e) {} }
+  }
+})
 onMounted(() => {
   const saved = loadMemory('panel:sidebar', null)
   if (saved && typeof saved === 'object') {
@@ -697,11 +764,14 @@ onMounted(() => {
   })
   window.addEventListener('pagehide', flushSideMemory)
   window.addEventListener('blur', flushSideMemory)
+  window.addEventListener('keydown', onShellKeydown, true)
 })
 onBeforeUnmount(() => {
+  if (filterScrollTimer) { clearTimeout(filterScrollTimer); filterScrollTimer = null }
   flushSideMemory()
   window.removeEventListener('pagehide', flushSideMemory)
   window.removeEventListener('blur', flushSideMemory)
+  window.removeEventListener('keydown', onShellKeydown, true)
 })
 </script>
 
@@ -829,6 +899,7 @@ onBeforeUnmount(() => {
 .notes-sec .sec-head { margin-top: 2px; }
 .note-list { display: flex; flex-direction: column; gap: 4px; padding: 2px 0 4px; }
 .note-item { padding: 9px 10px 8px; border-radius: 11px; background: transparent; border: 1px solid transparent; cursor: pointer; transition: background var(--t-fast), border-color var(--t-fast), transform 120ms; position: relative; }
+.note-item:focus-visible, .doc-item:focus-visible, .subject-item:focus-visible, .folder-row:focus-visible, .folder-subject-row:focus-visible, .tag-group-row:focus-visible, .sec-head:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .note-item:hover { background: var(--card-2); border-color: var(--line); }
 .note-item.active { background: linear-gradient(135deg, var(--accent-soft), var(--accent-softer)); border-color: var(--line-strong); box-shadow: 0 4px 16px rgba(0, 0, 0, 0.14); }
 .note-item.active::before { content: ""; position: absolute; left: -1px; top: 12px; bottom: 12px; width: 3px; border-radius: 3px; background: var(--accent); }
