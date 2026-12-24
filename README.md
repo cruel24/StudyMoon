@@ -1,6 +1,9 @@
 # StudyMoon · 星月学习工作台
 
 StudyMoon 是一个面向 Windows 的**本地优先**学习工作台：把笔记、资料解析与刷题、错题本、手写画板、学习计时、AI 助手整合在一个桌面应用里。所有笔记与学习数据保存在本机，不依赖云端账号，也没有遥测。
+## 📬 联系方式
+- 邮箱：[vag11743876@126.com](mailto:vag11743876@126.com)
+- 问题反馈：欢迎提交 [Issues](https://github.com/cruel24/StudyMoon/issues)
 
 > 当前源码版本为 **V12.1.0**（见 `source/host/AssemblyInfo.cs`）；最新发布包为 [V12.1.0](https://github.com/cruel24/StudyMoon/releases/tag/v12.1.0)，更新记录见 [docs/release-notes-v12.1.0.md](docs/release-notes-v12.1.0.md)。
 
